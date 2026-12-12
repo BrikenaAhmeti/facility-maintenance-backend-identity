@@ -10,9 +10,11 @@ import { STATUS_CODES } from 'node:http';
 import { correlationContext, correlationIdHeader, requestCorrelationId } from './request-context';
 
 type ExceptionBody = {
+  code?: unknown;
   error?: unknown;
   message?: unknown;
   details?: unknown;
+  retryAfter?: unknown;
 };
 
 function getStatusCode(exception: unknown) {
@@ -54,9 +56,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (statusCode >= 500) {
       correlationContext.run(correlationId, () => this.logger.error(exception));
     }
+    if (
+      statusCode === 429 &&
+      typeof body?.retryAfter === 'number' &&
+      Number.isSafeInteger(body.retryAfter) &&
+      body.retryAfter > 0
+    ) {
+      response.setHeader('Retry-After', body.retryAfter);
+    }
     response.setHeader(correlationIdHeader, correlationId);
     response.status(statusCode).json({
       statusCode,
+      ...(typeof body?.code === 'string' ? { code: body.code } : {}),
       error: typeof body?.error === 'string' ? body.error : statusName,
       message: typeof message === 'string' ? message : statusName,
       details: body?.details ?? (Array.isArray(message) ? message : null),

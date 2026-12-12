@@ -8,8 +8,9 @@ import { RedisClient } from '../src/shared/redis-client';
 
 test('serves public health and metrics outside the global API prefix', async (context) => {
   const useServices = process.env.E2E_USE_SERVICES === 'true';
-  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   process.env.JWT_PUBLIC_KEY = publicKey.export({ type: 'spki', format: 'pem' });
+  process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
   process.env.CORS_ORIGIN = 'http://localhost:5173';
   if (!useServices) {
     process.env.REDIS_URL = 'redis://127.0.0.1:6379';

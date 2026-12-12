@@ -1,7 +1,6 @@
-import { argon2, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
-import { promisify } from 'node:util';
+import { hashPassword } from '../auth/password-hash';
 import { Database } from './database';
 import { organizations, users } from './identity-schema';
 
@@ -86,26 +85,6 @@ const seedUsers = [
     role: 'client_technician',
   },
 ] satisfies Omit<typeof users.$inferInsert, 'passwordHash'>[];
-
-const derivePasswordHash = promisify(argon2);
-
-async function hashPassword(password: string) {
-  const nonce = randomBytes(16);
-  const memory = 19_456;
-  const passes = 2;
-  const parallelism = 1;
-  const hash = await derivePasswordHash('argon2id', {
-    message: Buffer.from(password),
-    nonce,
-    memory,
-    passes,
-    parallelism,
-    tagLength: 32,
-  });
-  const salt = nonce.toString('base64').replace(/=+$/, '');
-  const digest = hash.toString('base64').replace(/=+$/, '');
-  return `$argon2id$v=19$m=${memory},t=${passes},p=${parallelism}$${salt}$${digest}`;
-}
 
 async function seed() {
   if (existsSync('.env')) loadEnvFile();

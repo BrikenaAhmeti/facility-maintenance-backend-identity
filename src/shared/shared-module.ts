@@ -47,7 +47,7 @@ import { SharedLogger } from './shared-logger';
         }),
     },
   ],
-  exports: [CqrsModule, RedisClient, RabbitMqClient, EventPublisher],
+  exports: [CqrsModule, SharedConfig, RedisClient, RabbitMqClient, EventPublisher],
 })
 export class SharedModule {
   static forService(name: string): DynamicModule {
@@ -67,7 +67,7 @@ export class SharedModule {
     app.enableCors({
       origin: [app.get(SharedConfig).corsOrigin],
       credentials: true,
-      exposedHeaders: [correlationIdHeader],
+      exposedHeaders: [correlationIdHeader, 'Retry-After'],
     });
   }
 }

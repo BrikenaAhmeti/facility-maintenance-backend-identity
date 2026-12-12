@@ -25,6 +25,8 @@ export const userRole = pgEnum('user_role', [
 ]);
 export const userStatus = pgEnum('user_status', ['invited', 'active', 'deactivated']);
 export const userLanguage = pgEnum('user_language', ['en', 'sq']);
+export const authClient = pgEnum('auth_client', ['web', 'mobile']);
+export type AuthClient = (typeof authClient.enumValues)[number];
 export const registrationRequestStatus = pgEnum('registration_request_status', [
   'pending',
   'approved',
@@ -156,6 +158,8 @@ export const refreshTokens = pgTable(
   'refresh_tokens',
   {
     ...tokenColumns(),
+    sessionId: uuid('session_id').defaultRandom().notNull(),
+    client: authClient('client').default('web').notNull(),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),

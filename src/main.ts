@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { RequestMethod, type NestApplicationOptions } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { existsSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
 import { AppModule } from './app-module';
@@ -9,11 +10,15 @@ import { metricsPath } from './shared/metrics';
 import { SharedModule } from './shared/shared-module';
 
 export async function createApp(options: NestApplicationOptions = {}) {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     abortOnError: false,
     bufferLogs: options.logger === undefined,
     ...options,
   });
+  const trustedProxies = process.env.TRUST_PROXY?.split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (trustedProxies?.length) app.set('trust proxy', trustedProxies);
   SharedModule.configure(app, options);
   app.setGlobalPrefix('api/v1', {
     exclude: [

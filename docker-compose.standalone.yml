@@ -24,6 +24,8 @@ services:
       NEST_LOG_LEVEL: ${NEST_LOG_LEVEL:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
       JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       PORT: 3001
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/identity
       REDIS_URL: redis://redis:6379

@@ -1,0 +1,132 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Header,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { CommandBus } from '@nestjs/cqrs';
+import type { CookieOptions, Request, Response } from 'express';
+import type { AuthClient } from '../database/identity-schema';
+import { Public } from '../shared/auth-decorators';
+import { SharedConfig } from '../shared/shared-config';
+import { LoginCommand, LogoutCommand, RefreshCommand } from './auth-commands';
+import { LoginDto, SessionDto } from './auth-dto';
+import type { SessionCredentials, SessionTokens } from './auth-sessions';
+import { LoginIpGuard } from './login-rate-limit';
+
+const refreshCookie = '__Secure-refresh-token';
+const cookieOptions: CookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none',
+  path: '/api/v1/auth',
+};
+
+function sendTokens(response: Response, client: AuthClient, tokens: SessionTokens) {
+  const { accessToken, refreshToken, refreshExpiresAt } = tokens;
+  if (client === 'mobile') return { accessToken, refreshToken };
+
+  response.cookie(refreshCookie, refreshToken, {
+    ...cookieOptions,
+    maxAge: Math.max(0, refreshExpiresAt.getTime() - Date.now()),
+  });
+  return { accessToken };
+}
+
+@Public()
+@Controller('auth')
+export class AuthController {
+  constructor(
+    private readonly commands: CommandBus,
+    private readonly config: SharedConfig,
+  ) {}
+
+  @Post('login')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(LoginIpGuard)
+  async login(
+    @Body() body: LoginDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    if (body.client === 'web') this.checkWebOrigin(request);
+
+    const tokens = await this.commands.execute(
+      new LoginCommand(body.email, body.password, body.client),
+    );
+    return sendTokens(response, body.client, tokens);
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  async refresh(
+    @Body() body: SessionDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const credentials = this.credentials(request, body);
+    try {
+      const tokens = await this.commands.execute(new RefreshCommand(credentials));
+      return sendTokens(response, credentials.client, tokens);
+    } catch (error) {
+      if (
+        credentials.client === 'web' &&
+        (error instanceof UnauthorizedException || error instanceof ForbiddenException)
+      ) {
+        response.clearCookie(refreshCookie, cookieOptions);
+      }
+      throw error;
+    }
+  }
+
+  @Post('logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async logout(
+    @Body() body: SessionDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const credentials = this.credentials(request, body);
+    await this.commands.execute(new LogoutCommand(credentials));
+    if (credentials.client === 'web') response.clearCookie(refreshCookie, cookieOptions);
+  }
+
+  private credentials(request: Request, body?: SessionDto): SessionCredentials {
+    const cookie = request
+      .get('cookie')
+      ?.split(';')
+      .map((pair) => pair.trim())
+      .find((pair) => pair.startsWith(`${refreshCookie}=`))
+      ?.slice(refreshCookie.length + 1);
+    const client = body?.client ?? (body?.refreshToken == null ? 'web' : 'mobile');
+    if (
+      (client === 'web' && body?.refreshToken != null) ||
+      (client === 'mobile' && cookie !== undefined)
+    ) {
+      throw new BadRequestException('Provide a web cookie or a mobile refresh token');
+    }
+    if (client === 'web') this.checkWebOrigin(request);
+
+    return { client, refreshToken: client === 'web' ? cookie : body?.refreshToken };
+  }
+
+  private checkWebOrigin(request: Request) {
+    const origin = request.get('origin');
+    if (origin !== this.config.corsOrigin && (origin || request.get('sec-fetch-site'))) {
+      throw new ForbiddenException({
+        code: 'AUTH_INVALID_ORIGIN',
+        message: 'Origin is not allowed',
+      });
+    }
+  }
+}
