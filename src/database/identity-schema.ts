@@ -1,0 +1,165 @@
+import { sql } from 'drizzle-orm';
+import {
+  check,
+  foreignKey,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+
+export const organizationType = pgEnum('organization_type', ['private', 'building', 'business']);
+export const maintenanceMode = pgEnum('maintenance_mode', ['self', 'managed']);
+export const organizationStatus = pgEnum('organization_status', ['active', 'suspended']);
+export const userRole = pgEnum('user_role', [
+  'platform_admin',
+  'dispatcher',
+  'our_technician',
+  'client_admin',
+  'client_user',
+  'client_technician',
+]);
+export const userStatus = pgEnum('user_status', ['invited', 'active', 'deactivated']);
+export const userLanguage = pgEnum('user_language', ['en', 'sq']);
+export const registrationRequestStatus = pgEnum('registration_request_status', [
+  'pending',
+  'approved',
+  'rejected',
+]);
+
+function dateTime(name: string) {
+  return timestamp(name, { withTimezone: true });
+}
+
+function tokenColumns() {
+  return {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: dateTime('expires_at').notNull(),
+    createdAt: dateTime('created_at').defaultNow().notNull(),
+  };
+}
+
+export const organizations = pgTable(
+  'organizations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    name: text('name').notNull(),
+    type: organizationType('type').notNull(),
+    maintenanceMode: maintenanceMode('maintenance_mode').notNull(),
+    status: organizationStatus('status').default('active').notNull(),
+    businessNumber: text('business_number'),
+    buildingName: text('building_name'),
+    unitCount: integer('unit_count'),
+    createdAt: dateTime('created_at').defaultNow().notNull(),
+  },
+  (table) => [check('organizations_unit_count_check', sql`${table.unitCount} >= 0`)],
+);
+
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    organizationId: uuid('organization_id').references(() => organizations.id),
+    email: text('email').notNull(),
+    passwordHash: text('password_hash'),
+    fullName: text('full_name').notNull(),
+    phone: text('phone'),
+    role: userRole('role').notNull(),
+    status: userStatus('status').default('invited').notNull(),
+    language: userLanguage('language').default('en').notNull(),
+    skills: text('skills').array().default([]).notNull(),
+    unitIds: text('unit_ids').array().default([]).notNull(),
+    createdAt: dateTime('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('users_email_unique').on(sql`lower(${table.email})`),
+    index('users_organization_id_idx').on(table.organizationId),
+    check(
+      'users_role_organization_check',
+      sql`(${table.organizationId} is null) = (${table.role} in ('platform_admin', 'dispatcher', 'our_technician'))`,
+    ),
+    check(
+      'users_active_password_check',
+      sql`${table.status} <> 'active' or ${table.passwordHash} is not null`,
+    ),
+  ],
+);
+
+export const registrationRequests = pgTable(
+  'registration_requests',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    organizationName: text('organization_name').notNull(),
+    organizationType: organizationType('organization_type').notNull(),
+    maintenanceMode: maintenanceMode('maintenance_mode').notNull(),
+    businessNumber: text('business_number'),
+    buildingName: text('building_name'),
+    unitCount: integer('unit_count'),
+    email: text('email').notNull(),
+    fullName: text('full_name').notNull(),
+    phone: text('phone'),
+    status: registrationRequestStatus('status').default('pending').notNull(),
+    reviewedBy: uuid('reviewed_by').references(() => users.id, { onDelete: 'set null' }),
+    reviewedAt: dateTime('reviewed_at'),
+    createdAt: dateTime('created_at').defaultNow().notNull(),
+  },
+  (table) => [check('registration_requests_unit_count_check', sql`${table.unitCount} >= 0`)],
+);
+
+export const emailVerifications = pgTable(
+  'email_verifications',
+  {
+    ...tokenColumns(),
+    registrationRequestId: uuid('registration_request_id').notNull(),
+    usedAt: dateTime('used_at'),
+  },
+  (table) => [
+    index('email_verifications_registration_request_id_idx').on(table.registrationRequestId),
+    foreignKey({
+      name: 'email_verifications_registration_request_fk',
+      columns: [table.registrationRequestId],
+      foreignColumns: [registrationRequests.id],
+    }).onDelete('cascade'),
+  ],
+);
+
+export const invitations = pgTable(
+  'invitations',
+  {
+    ...tokenColumns(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    usedAt: dateTime('used_at'),
+  },
+  (table) => [index('invitations_user_id_idx').on(table.userId)],
+);
+
+export const passwordResets = pgTable(
+  'password_resets',
+  {
+    ...tokenColumns(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    usedAt: dateTime('used_at'),
+  },
+  (table) => [index('password_resets_user_id_idx').on(table.userId)],
+);
+
+export const refreshTokens = pgTable(
+  'refresh_tokens',
+  {
+    ...tokenColumns(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    revokedAt: dateTime('revoked_at'),
+  },
+  (table) => [index('refresh_tokens_user_id_idx').on(table.userId)],
+);

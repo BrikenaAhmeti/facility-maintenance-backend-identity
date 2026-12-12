@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { readDatabaseUrl } from './database-url';
+import * as schema from './identity-schema';
 
 @Injectable()
 export class Database implements OnModuleDestroy {
@@ -10,7 +11,7 @@ export class Database implements OnModuleDestroy {
     connectionString: readDatabaseUrl(),
     connectionTimeoutMillis: 2_000,
   });
-  readonly client = drizzle(this.pool);
+  readonly client = drizzle(this.pool, { schema });
 
   constructor() {
     this.pool.on('error', (error: Error) => this.logger.error(error));
