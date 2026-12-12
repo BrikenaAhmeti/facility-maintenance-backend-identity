@@ -1,0 +1,19 @@
+{
+  "users": [
+    {
+      "name": "identity",
+      "password_hash": "ld3ZRNrol/FTmm5gRthzQOzWTqVdEXjdwjZQ5Z/Re8R+LR7Q",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    }
+  ],
+  "permissions": [
+    {
+      "user": "identity",
+      "vhost": "/",
+      "configure": "^(events|events\\.identity(\\.dead-letter)?)$",
+      "write": "^(events|amq\\.default|events\\.identity(\\.dead-letter)?)$",
+      "read": "^(events|events\\.identity(\\.dead-letter)?)$"
+    }
+  ]
+}
