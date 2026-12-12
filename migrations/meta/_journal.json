@@ -15,6 +15,13 @@
       "when": 1797100540237,
       "tag": "0001_auth-sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797105618871,
+      "tag": "0002_identity-accounts",
+      "breakpoints": true
     }
   ]
 }

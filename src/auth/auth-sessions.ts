@@ -1,15 +1,19 @@
-import { ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { and, eq, isNull } from 'drizzle-orm';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Database } from '../database/database';
-import { organizations, refreshTokens, users, type AuthClient } from '../database/identity-schema';
+import { refreshTokens, users, type AuthClient, type User } from '../database/identity-schema';
 import { AccessTokenSigner } from './access-token';
+import {
+  hashToken,
+  lockUser,
+  requireActiveUser,
+  revokeRefreshTokens,
+  type AccountTransaction,
+} from './account-store';
 
 export type SessionCredentials = { client: AuthClient; refreshToken?: string };
 export type SessionTokens = { accessToken: string; refreshToken: string; refreshExpiresAt: Date };
-
-type SessionTransaction = Pick<Database['client'], 'select' | 'insert' | 'update'>;
-type User = typeof users.$inferSelect;
 
 const refreshLifetimeMs = 30 * 24 * 60 * 60 * 1_000;
 
@@ -18,10 +22,6 @@ export function invalidCredentials() {
     code: 'AUTH_INVALID_CREDENTIALS',
     message: 'Invalid email or password',
   });
-}
-
-function tokenHash(token: string) {
-  return createHash('sha256').update(token).digest('hex');
 }
 
 @Injectable()
@@ -33,7 +33,7 @@ export class AuthSessions {
 
   issue(userId: string, passwordHash: string, client: AuthClient) {
     return this.database.client.transaction(async (transaction) => {
-      const user = await this.lockUser(transaction, userId);
+      const user = await lockUser(transaction, eq(users.id, userId));
       if (!user || user.passwordHash !== passwordHash) throw invalidCredentials();
 
       return this.createTokens(
@@ -51,7 +51,7 @@ export class AuthSessions {
     if (!presented) return;
 
     return this.database.client.transaction(async (transaction) => {
-      const user = await this.lockUser(transaction, presented.userId);
+      const user = await lockUser(transaction, eq(users.id, presented.userId));
       if (!user) return;
 
       const [token] = await transaction
@@ -63,10 +63,7 @@ export class AuthSessions {
 
       const now = new Date();
       if (token.revokedAt) {
-        await transaction
-          .update(refreshTokens)
-          .set({ revokedAt: now })
-          .where(and(eq(refreshTokens.userId, user.id), isNull(refreshTokens.revokedAt)));
+        await revokeRefreshTokens(transaction, user.id, now);
         return;
       }
       if (token.expiresAt <= now) return;
@@ -84,7 +81,7 @@ export class AuthSessions {
     if (!presented) return;
 
     await this.database.client.transaction(async (transaction) => {
-      if (!(await this.lockUser(transaction, presented.userId))) return;
+      if (!(await lockUser(transaction, eq(users.id, presented.userId)))) return;
 
       await transaction
         .update(refreshTokens)
@@ -105,61 +102,30 @@ export class AuthSessions {
     return this.database.client.query.refreshTokens.findFirst({
       columns: { id: true, userId: true, sessionId: true },
       where: and(
-        eq(refreshTokens.tokenHash, tokenHash(refreshToken)),
+        eq(refreshTokens.tokenHash, hashToken(refreshToken)),
         eq(refreshTokens.client, client),
       ),
     });
   }
 
-  private async lockUser(transaction: SessionTransaction, userId: string) {
-    const [user] = await transaction.select().from(users).where(eq(users.id, userId)).for('update');
-    return user;
-  }
-
   private async createTokens(
-    transaction: SessionTransaction,
+    transaction: AccountTransaction,
     user: User,
     client: AuthClient,
     sessionId: string,
     refreshExpiresAt: Date,
   ): Promise<SessionTokens> {
-    const mode = await this.activeMaintenanceMode(transaction, user);
+    const mode = await requireActiveUser(transaction, user);
     const accessToken = await this.signer.sign(user, mode);
     const refreshToken = randomBytes(32).toString('base64url');
     await transaction.insert(refreshTokens).values({
       userId: user.id,
       client,
       sessionId,
-      tokenHash: tokenHash(refreshToken),
+      tokenHash: hashToken(refreshToken),
       expiresAt: refreshExpiresAt,
     });
 
     return { accessToken, refreshToken, refreshExpiresAt };
-  }
-
-  private async activeMaintenanceMode(transaction: SessionTransaction, user: User) {
-    if (user.status !== 'active') {
-      throw new ForbiddenException({
-        code: 'AUTH_USER_INACTIVE',
-        message: 'User account is inactive',
-      });
-    }
-    if (!user.organizationId) return null;
-
-    const [organization] = await transaction
-      .select({
-        status: organizations.status,
-        maintenanceMode: organizations.maintenanceMode,
-      })
-      .from(organizations)
-      .where(eq(organizations.id, user.organizationId))
-      .for('share');
-    if (organization?.status !== 'active') {
-      throw new ForbiddenException({
-        code: 'AUTH_ORGANIZATION_SUSPENDED',
-        message: 'Organization is suspended',
-      });
-    }
-    return organization.maintenanceMode;
   }
 }

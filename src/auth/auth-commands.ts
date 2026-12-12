@@ -9,7 +9,7 @@ import {
   type SessionCredentials,
   type SessionTokens,
 } from './auth-sessions';
-import { LoginRateLimit } from './login-rate-limit';
+import { AuthRateLimit } from './auth-rate-limit';
 import { verifyPassword } from './password-hash';
 
 export class LoginCommand extends Command<SessionTokens> {
@@ -26,7 +26,7 @@ export class LoginCommand extends Command<SessionTokens> {
 export class LoginHandler implements ICommandHandler<LoginCommand> {
   constructor(
     private readonly database: Database,
-    private readonly rateLimit: LoginRateLimit,
+    private readonly rateLimit: AuthRateLimit,
     private readonly sessions: AuthSessions,
   ) {}
 

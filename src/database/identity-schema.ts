@@ -4,6 +4,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
@@ -150,6 +151,7 @@ export const passwordResets = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     usedAt: dateTime('used_at'),
+    attempts: integer('attempts').default(0).notNull(),
   },
   (table) => [index('password_resets_user_id_idx').on(table.userId)],
 );
@@ -167,3 +169,31 @@ export const refreshTokens = pgTable(
   },
   (table) => [index('refresh_tokens_user_id_idx').on(table.userId)],
 );
+
+export type User = typeof users.$inferSelect;
+
+export type UserState = Pick<
+  User,
+  'email' | 'fullName' | 'phone' | 'role' | 'skills' | 'unitIds' | 'language'
+> & {
+  userId: string;
+  orgId: string | null;
+  active: boolean;
+};
+
+type IdentityEvent =
+  | { type: 'UserActivated' | 'UserUpdated'; data: UserState }
+  | {
+      type: 'PasswordResetRequested';
+      data: Pick<UserState, 'userId' | 'email' | 'language'> & {
+        resetId: string;
+        expiresAt: string;
+      };
+    };
+
+export const identityEvents = pgTable('identity_events', {
+  sequence: integer('sequence').primaryKey().generatedAlwaysAsIdentity(),
+  eventId: uuid('event_id').defaultRandom().notNull(),
+  occurredAt: dateTime('occurred_at').defaultNow().notNull(),
+  event: jsonb('event').$type<IdentityEvent>().notNull(),
+});

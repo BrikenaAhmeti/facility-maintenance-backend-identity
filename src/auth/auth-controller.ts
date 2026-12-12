@@ -6,6 +6,7 @@ import {
   Header,
   HttpCode,
   HttpStatus,
+  Logger,
   Post,
   Req,
   Res,
@@ -13,14 +14,17 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CommandBus } from '@nestjs/cqrs';
+import { isEmail } from 'class-validator';
 import type { CookieOptions, Request, Response } from 'express';
 import type { AuthClient } from '../database/identity-schema';
 import { Public } from '../shared/auth-decorators';
+import { isRecord } from '../shared/event';
 import { SharedConfig } from '../shared/shared-config';
+import { ActivateCommand, ForgotPasswordCommand, ResetPasswordCommand } from './account-commands';
 import { LoginCommand, LogoutCommand, RefreshCommand } from './auth-commands';
-import { LoginDto, SessionDto } from './auth-dto';
+import { ActivateDto, LoginDto, ResetPasswordDto, SessionDto } from './auth-dto';
+import { LoginIpGuard, requestIp } from './auth-rate-limit';
 import type { SessionCredentials, SessionTokens } from './auth-sessions';
-import { LoginIpGuard } from './login-rate-limit';
 
 const refreshCookie = '__Secure-refresh-token';
 const cookieOptions: CookieOptions = {
@@ -44,6 +48,8 @@ function sendTokens(response: Response, client: AuthClient, tokens: SessionToken
 @Public()
 @Controller('auth')
 export class AuthController {
+  private readonly logger = new Logger(AuthController.name);
+
   constructor(
     private readonly commands: CommandBus,
     private readonly config: SharedConfig,
@@ -99,6 +105,36 @@ export class AuthController {
     const credentials = this.credentials(request, body);
     await this.commands.execute(new LogoutCommand(credentials));
     if (credentials.client === 'web') response.clearCookie(refreshCookie, cookieOptions);
+  }
+
+  @Post('activate')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async activate(@Body() { token, password }: ActivateDto) {
+    await this.commands.execute(new ActivateCommand(token, password));
+  }
+
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  forgotPassword(@Body() body: unknown, @Req() request: Request) {
+    if (!isRecord(body) || Object.keys(body).length !== 1 || typeof body.email !== 'string') return;
+
+    const email = body.email.trim().toLowerCase();
+    if (email.length > 254 || !isEmail(email)) return;
+
+    void this.commands.execute(new ForgotPasswordCommand(email, requestIp(request))).catch(() => {
+      this.logger.error('Could not request a password reset');
+    });
+  }
+
+  @Post('reset-password')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async resetPassword(
+    @Body() { email, code, password }: ResetPasswordDto,
+    @Req() request: Request,
+  ) {
+    await this.commands.execute(
+      new ResetPasswordCommand(email, code, password, requestIp(request)),
+    );
   }
 
   private credentials(request: Request, body?: SessionDto): SessionCredentials {

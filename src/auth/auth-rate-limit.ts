@@ -40,29 +40,56 @@ function tooManyRequests(code: string, message: string, retryAfter: number) {
   return new HttpException({ code, message, retryAfter }, HttpStatus.TOO_MANY_REQUESTS);
 }
 
+export function requestIp(request: Request) {
+  const ip = request.ip ?? request.socket.remoteAddress ?? 'unknown';
+  return ip.replace(/^::ffff:(?=\d)/i, '');
+}
+
 @Injectable()
-export class LoginRateLimit {
+export class AuthRateLimit {
   constructor(private readonly redis: RedisClient) {}
 
   async enforceIp(ip: string) {
-    const [allowed, retryAfter] = await this.window('ip', ip, 60_000, 'add');
+    const [allowed, retryAfter] = await this.window('login:ip', ip, 60_000, 'add');
     if (!allowed) throw tooManyRequests('AUTH_RATE_LIMITED', 'Too many login requests', retryAfter);
   }
 
   async enforceEmail(email: string, action: Action = 'check') {
-    const [, retryAfter] = await this.window('email', email, 15 * 60_000, action);
+    const [, retryAfter] = await this.window('login:email', email, 15 * 60_000, action);
     if (retryAfter)
       throw tooManyRequests('AUTH_LOCKED', 'Too many failed login attempts', retryAfter);
   }
 
-  private async window(scope: string, value: string, duration: number, action: Action) {
+  async allowPasswordResetRequest(email: string, ip: string) {
+    const [allowedIp] = await this.window('forgot-password:ip', ip, 60_000, 'add', 10);
+    if (!allowedIp) return false;
+
+    const [allowedEmail] = await this.window('forgot-password:email', email, 60_000, 'add', 1);
+    return allowedEmail === 1;
+  }
+
+  async enforcePasswordResetIp(ip: string) {
+    const [allowed, retryAfter] = await this.window('reset-password:ip', ip, 60_000, 'add', 10);
+    if (!allowed) {
+      throw tooManyRequests('AUTH_RATE_LIMITED', 'Too many password reset attempts', retryAfter);
+    }
+  }
+
+  async enforcePasswordChange(userId: string) {
+    const [allowed, retryAfter] = await this.window('change-password:user', userId, 60_000, 'add');
+    if (!allowed) {
+      throw tooManyRequests('AUTH_RATE_LIMITED', 'Too many password change attempts', retryAfter);
+    }
+  }
+
+  private async window(scope: string, value: string, duration: number, action: Action, limit = 5) {
     const digest = createHash('sha256').update(value).digest('hex');
     return (await this.redis.eval(
       windowScript,
       1,
-      `auth:login:${scope}:${digest}`,
+      `auth:${scope}:${digest}`,
       duration,
-      5,
+      limit,
       action,
       action === 'add' ? randomUUID() : '',
     )) as [number, number];
@@ -71,12 +98,11 @@ export class LoginRateLimit {
 
 @Injectable()
 export class LoginIpGuard implements CanActivate {
-  constructor(private readonly rateLimit: LoginRateLimit) {}
+  constructor(private readonly rateLimit: AuthRateLimit) {}
 
   async canActivate(context: ExecutionContext) {
     const request = context.switchToHttp().getRequest<Request>();
-    const ip = request.ip ?? request.socket.remoteAddress ?? 'unknown';
-    await this.rateLimit.enforceIp(ip.replace(/^::ffff:(?=\d)/i, ''));
+    await this.rateLimit.enforceIp(requestIp(request));
     return true;
   }
 }
