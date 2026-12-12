@@ -13,6 +13,17 @@ import { AuthSessions } from './auth/auth-sessions';
 import { IdentityEvents } from './auth/identity-events';
 import { Database } from './database/database';
 import { HealthController } from './health/health-controller';
+import {
+  ResendVerificationHandler,
+  SubmitRegistrationHandler,
+  VerifyRegistrationHandler,
+} from './registration/registration-commands';
+import { RegistrationController } from './registration/registration-controller';
+import {
+  GetRegistrationHandler,
+  ListRegistrationsHandler,
+} from './registration/registration-queries';
+import { ReviewRegistrationHandler } from './registration/registration-review';
 import { SharedModule } from './shared/shared-module';
 import {
   ChangePasswordHandler,
@@ -23,7 +34,7 @@ import { ProfileController } from './users/profile-controller';
 
 @Module({
   imports: [SharedModule.forService('identity')],
-  controllers: [HealthController, AuthController, ProfileController],
+  controllers: [HealthController, AuthController, ProfileController, RegistrationController],
   providers: [
     Database,
     AuthKeys,
@@ -41,6 +52,12 @@ import { ProfileController } from './users/profile-controller';
     GetProfileHandler,
     UpdateProfileHandler,
     ChangePasswordHandler,
+    SubmitRegistrationHandler,
+    VerifyRegistrationHandler,
+    ResendVerificationHandler,
+    ListRegistrationsHandler,
+    GetRegistrationHandler,
+    ReviewRegistrationHandler,
   ],
 })
 export class AppModule {}

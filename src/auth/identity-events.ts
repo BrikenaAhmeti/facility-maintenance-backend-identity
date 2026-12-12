@@ -6,8 +6,16 @@ import {
 } from '@nestjs/common';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { Database } from '../database/database';
-import { identityEvents, passwordResets } from '../database/identity-schema';
+import {
+  emailVerifications,
+  identityEvents,
+  invitations,
+  passwordResets,
+  type IdentityEvent,
+} from '../database/identity-schema';
+import type { NewEvent } from '../shared/event';
 import { EventPublisher } from '../shared/event-publisher';
+import { hashToken, type AccountTransaction } from './account-store';
 import { AuthKeys } from './auth-keys';
 
 @Injectable()
@@ -54,28 +62,80 @@ export class IdentityEvents implements OnApplicationBootstrap, OnModuleDestroy {
       if (!pending) return false;
 
       const { event, sequence, eventId, occurredAt } = pending;
-      const envelope = { eventId, version: 1, occurredAt: occurredAt.toISOString() };
-      if (event.type === 'PasswordResetRequested') {
-        const { resetId, ...data } = event.data;
-        const code = this.keys.resetCode(resetId);
-        const [reset] = await transaction
-          .select({ id: passwordResets.id })
-          .from(passwordResets)
-          .where(
-            and(
-              eq(passwordResets.id, resetId),
-              eq(passwordResets.tokenHash, this.keys.hashResetCode(resetId, code)),
-              isNull(passwordResets.usedAt),
-              gt(passwordResets.expiresAt, new Date()),
-            ),
-          );
-        if (reset)
-          await this.publisher.publish({ ...envelope, type: event.type, data: { ...data, code } });
-      } else {
-        await this.publisher.publish({ ...envelope, ...event });
+      const message = await this.publicEvent(transaction, event);
+      if (message) {
+        await this.publisher.publish({ ...message, eventId, occurredAt: occurredAt.toISOString() });
       }
       await transaction.delete(identityEvents).where(eq(identityEvents.sequence, sequence));
       return true;
     });
+  }
+
+  private async publicEvent(
+    transaction: AccountTransaction,
+    event: IdentityEvent,
+  ): Promise<NewEvent | undefined> {
+    switch (event.type) {
+      case 'PasswordResetRequested': {
+        const { resetId, ...data } = event.data;
+        const code = this.keys.resetCode(resetId);
+        if (
+          await this.hasValidToken(
+            transaction,
+            passwordResets,
+            resetId,
+            this.keys.hashResetCode(resetId, code),
+          )
+        ) {
+          return { type: event.type, version: 1, data: { ...data, code } };
+        }
+        return;
+      }
+      case 'EmailVerificationRequested': {
+        const { verificationId, ...data } = event.data;
+        const code = this.keys.verificationCode(verificationId);
+        if (
+          await this.hasValidToken(
+            transaction,
+            emailVerifications,
+            verificationId,
+            this.keys.hashVerificationCode(verificationId, code),
+          )
+        ) {
+          return { type: event.type, version: 2, data: { ...data, code } };
+        }
+        return;
+      }
+      case 'RegistrationApproved': {
+        const { invitationId, ...data } = event.data;
+        const token = this.keys.registrationInvitation(invitationId);
+        if (await this.hasValidToken(transaction, invitations, invitationId, hashToken(token))) {
+          return { type: event.type, version: 2, data: { ...data, token } };
+        }
+        return;
+      }
+      default:
+        return { ...event, version: 1 };
+    }
+  }
+
+  private async hasValidToken(
+    transaction: AccountTransaction,
+    table: typeof passwordResets | typeof emailVerifications | typeof invitations,
+    id: string,
+    tokenHash: string,
+  ) {
+    const [token] = await transaction
+      .select({ id: table.id })
+      .from(table)
+      .where(
+        and(
+          eq(table.id, id),
+          eq(table.tokenHash, tokenHash),
+          isNull(table.usedAt),
+          gt(table.expiresAt, new Date()),
+        ),
+      );
+    return Boolean(token);
   }
 }

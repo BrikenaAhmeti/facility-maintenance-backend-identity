@@ -29,6 +29,7 @@ export const userLanguage = pgEnum('user_language', ['en', 'sq']);
 export const authClient = pgEnum('auth_client', ['web', 'mobile']);
 export type AuthClient = (typeof authClient.enumValues)[number];
 export const registrationRequestStatus = pgEnum('registration_request_status', [
+  'pending_verification',
   'pending',
   'approved',
   'rejected',
@@ -106,12 +107,17 @@ export const registrationRequests = pgTable(
     email: text('email').notNull(),
     fullName: text('full_name').notNull(),
     phone: text('phone'),
-    status: registrationRequestStatus('status').default('pending').notNull(),
+    language: userLanguage('language').default('en').notNull(),
+    status: registrationRequestStatus('status').default('pending_verification').notNull(),
+    reason: text('reason'),
     reviewedBy: uuid('reviewed_by').references(() => users.id, { onDelete: 'set null' }),
     reviewedAt: dateTime('reviewed_at'),
     createdAt: dateTime('created_at').defaultNow().notNull(),
   },
-  (table) => [check('registration_requests_unit_count_check', sql`${table.unitCount} >= 0`)],
+  (table) => [
+    check('registration_requests_unit_count_check', sql`${table.unitCount} >= 0`),
+    index('registration_requests_email_idx').on(sql`lower(${table.email})`),
+  ],
 );
 
 export const emailVerifications = pgTable(
@@ -120,6 +126,7 @@ export const emailVerifications = pgTable(
     ...tokenColumns(),
     registrationRequestId: uuid('registration_request_id').notNull(),
     usedAt: dateTime('used_at'),
+    attempts: integer('attempts').default(0).notNull(),
   },
   (table) => [
     index('email_verifications_registration_request_id_idx').on(table.registrationRequestId),
@@ -171,6 +178,7 @@ export const refreshTokens = pgTable(
 );
 
 export type User = typeof users.$inferSelect;
+export type RegistrationRequest = typeof registrationRequests.$inferSelect;
 
 export type UserState = Pick<
   User,
@@ -181,7 +189,10 @@ export type UserState = Pick<
   active: boolean;
 };
 
-type IdentityEvent =
+type RegistrationRecipient = Pick<RegistrationRequest, 'email' | 'language'>;
+type RegistrationReference = RegistrationRecipient & { registrationRequestId: string };
+
+export type IdentityEvent =
   | { type: 'UserActivated' | 'UserUpdated'; data: UserState }
   | {
       type: 'PasswordResetRequested';
@@ -189,6 +200,27 @@ type IdentityEvent =
         resetId: string;
         expiresAt: string;
       };
+    }
+  | {
+      type: 'EmailVerificationRequested';
+      data: RegistrationReference & { verificationId: string; expiresAt: string };
+    }
+  | {
+      type: 'RegistrationSubmitted';
+      data: RegistrationReference & Pick<RegistrationRequest, 'organizationType'>;
+    }
+  | {
+      type: 'RegistrationApproved';
+      data: RegistrationReference & {
+        invitationId: string;
+        organizationId: string;
+        userId: string;
+        expiresAt: string;
+      };
+    }
+  | {
+      type: 'RegistrationRejected';
+      data: RegistrationRecipient & { reason: string };
     };
 
 export const identityEvents = pgTable('identity_events', {

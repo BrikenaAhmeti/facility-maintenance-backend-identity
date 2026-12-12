@@ -5,14 +5,17 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
+import { AccessTokenSigner } from '../src/auth/access-token';
 import { hashPassword } from '../src/auth/password-hash';
 import { Database } from '../src/database/database';
 import {
+  emailVerifications,
   identityEvents,
   invitations,
   organizations,
   passwordResets,
   refreshTokens,
+  registrationRequests,
   users,
 } from '../src/database/identity-schema';
 import { createApp } from '../src/main';
@@ -410,5 +413,314 @@ test(
       assert.equal((await post('refresh', { refreshToken: recovered.refreshToken })).status, 401);
       await loginWithPassword(newPassword);
     });
+  },
+);
+
+test(
+  'registration verifies, resends and reviews requests with one outcome per request',
+  { skip: process.env.E2E_USE_SERVICES !== 'true', timeout: 30_000 },
+  async (context) => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    process.env.JWT_PUBLIC_KEY = publicKey.export({ type: 'spki', format: 'pem' });
+    process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
+    process.env.CORS_ORIGIN = 'https://frontend.example.test';
+    const app = await createApp({ logger: false });
+    const { client } = app.get(Database);
+    const prefix = 'registration-' + randomBytes(5).toString('hex') + '-';
+    const companyName = 'Company ' + prefix;
+    const matchingEmail = prefix + '%@example.test';
+    const published: EventEnvelope<Record<string, unknown>>[] = [];
+
+    context.after(async () => {
+      try {
+        await client
+          .delete(identityEvents)
+          .where(sql`${identityEvents.event}->'data'->>'email' like ${matchingEmail}`);
+        await client
+          .delete(registrationRequests)
+          .where(sql`${registrationRequests.email} like ${matchingEmail}`);
+        await client.delete(users).where(sql`${users.email} like ${matchingEmail}`);
+        await client.delete(organizations).where(eq(organizations.name, companyName));
+      } finally {
+        await app.close();
+      }
+    });
+
+    const publisher = app.get(EventPublisher);
+    const publish = publisher.publish.bind(publisher);
+    context.mock.method(publisher, 'publish', async (event: NewEvent) => {
+      if (
+        !isRecord(event.data) ||
+        typeof event.data.email !== 'string' ||
+        !event.data.email.startsWith(prefix)
+      ) {
+        return publish(event);
+      }
+      assert.ok(event.eventId && event.occurredAt);
+      const envelope = {
+        ...event,
+        data: event.data,
+        eventId: event.eventId,
+        occurredAt: event.occurredAt,
+        producer: 'identity',
+      };
+      published.push(envelope);
+      return envelope;
+    });
+    async function findEvent(type: string, email: string, previousId?: string) {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const event = published.find(
+          (message) =>
+            message.type === type && message.data.email === email && message.eventId !== previousId,
+        );
+        if (event) return event;
+        await setTimeout(25);
+      }
+      assert.fail('Event ' + type + ' was not published');
+    }
+
+    await migrate(client, { migrationsFolder: 'migrations' });
+    const password = randomBytes(24).toString('base64url');
+    const passwordHash = await hashPassword(password);
+    const [admin, dispatcher] = await client
+      .insert(users)
+      .values([
+        {
+          email: prefix + 'admin@example.test',
+          fullName: 'Platform Admin',
+          role: 'platform_admin',
+          status: 'active',
+          passwordHash,
+        },
+        {
+          email: prefix + 'dispatcher@example.test',
+          fullName: 'Dispatcher',
+          role: 'dispatcher',
+          status: 'active',
+          passwordHash,
+        },
+      ])
+      .returning();
+    const signer = app.get(AccessTokenSigner);
+    const adminToken = await signer.sign(admin, null);
+    const dispatcherToken = await signer.sign(dispatcher, null);
+
+    await app.listen(0, '127.0.0.1');
+    const base = (await app.getUrl()) + '/api/v1';
+    const resource = '/registration-requests';
+    function request(method: string, path = '', body?: object, token?: string) {
+      const headers = new Headers({ 'accept-language': 'sq-AL,en;q=0.8' });
+      if (body) headers.set('content-type', 'application/json');
+      if (token) headers.set('authorization', 'Bearer ' + token);
+      return fetch(base + resource + path, { method, headers, body: body && JSON.stringify(body) });
+    }
+    async function checkError(response: Response, status: number, code: string) {
+      assert.equal(response.status, status);
+      assert.equal(((await response.json()) as { code: string }).code, code);
+    }
+
+    const email = prefix + 'company@example.test';
+    const business = {
+      organizationType: 'business',
+      organizationName: companyName,
+      businessNumber: 'business-001',
+      fullName: 'Company Admin',
+      email,
+      maintenanceMode: 'self',
+    };
+
+    assert.equal(
+      (await request('POST', '', { ...business, organizationName: undefined })).status,
+      400,
+    );
+    assert.equal(
+      (await request('POST', '', { ...business, businessNumber: undefined })).status,
+      400,
+    );
+    assert.equal(
+      (
+        await request('POST', '', {
+          ...business,
+          organizationType: 'building',
+          buildingName: 'Building',
+          unitCount: 0,
+        })
+      ).status,
+      400,
+    );
+    await checkError(
+      await request('POST', '', { ...business, email: admin.email.toUpperCase() }),
+      409,
+      'EMAIL_IN_USE',
+    );
+
+    const submissions = await Promise.all([
+      request('POST', '', business),
+      request('POST', '', { ...business, email: ' ' + email.toUpperCase() + ' ' }),
+    ]);
+    assert.deepEqual(submissions.map(({ status }) => status).sort(), [201, 409]);
+    const submitted = (await submissions.find(({ status }) => status === 201)?.json()) as {
+      id: string;
+      status: string;
+    };
+    assert.equal(submitted.status, 'pending_verification');
+    const path = '/' + submitted.id;
+    const resendPath = path + '/resend-code';
+    const verifyPath = path + '/verify';
+
+    assert.equal((await request('GET')).status, 401);
+    assert.equal((await request('GET', path, undefined, dispatcherToken)).status, 403);
+    assert.equal(
+      (await request('PATCH', path, { decision: 'approve' }, dispatcherToken)).status,
+      403,
+    );
+    await checkError(
+      await request('PATCH', path, { decision: 'approve' }, adminToken),
+      409,
+      'REGISTRATION_NOT_PENDING',
+    );
+
+    const list = await request(
+      'GET',
+      '?status=pending_verification&page=1&pageSize=1',
+      undefined,
+      adminToken,
+    );
+    assert.equal(list.status, 200);
+    const page = (await list.json()) as { data: { id: string }[]; meta: unknown };
+    assert.deepEqual(
+      page.data.map(({ id }) => id),
+      [submitted.id],
+    );
+    assert.deepEqual(page.meta, { page: 1, pageSize: 1, total: 1, totalPages: 1 });
+
+    const first = await findEvent('EmailVerificationRequested', email);
+    assert.equal(first.version, 2);
+    assert.equal(first.data.language, 'sq');
+    assert.equal(first.data.registrationRequestId, submitted.id);
+    const code = String(first.data.code);
+    assert.match(code, /^[0-9]{6}$/);
+    const [verification] = await client
+      .select()
+      .from(emailVerifications)
+      .where(eq(emailVerifications.registrationRequestId, submitted.id));
+    assert.match(verification.tokenHash, /^[0-9a-f]{64}$/);
+    assert.equal(verification.expiresAt.getTime() - verification.createdAt.getTime(), 900_000);
+
+    const wrongCode = code === '000000' ? '000001' : '000000';
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      await checkError(
+        await request('POST', verifyPath, { code: wrongCode }),
+        400,
+        'VERIFICATION_CODE_INVALID',
+      );
+    }
+    await checkError(await request('POST', verifyPath, { code }), 400, 'VERIFICATION_CODE_INVALID');
+    const [exhausted] = await client
+      .select()
+      .from(emailVerifications)
+      .where(eq(emailVerifications.id, verification.id));
+    assert.equal(exhausted.attempts, 5);
+    await client
+      .update(emailVerifications)
+      .set({ expiresAt: new Date(0) })
+      .where(eq(emailVerifications.id, verification.id));
+    await checkError(await request('POST', verifyPath, { code }), 400, 'VERIFICATION_CODE_EXPIRED');
+
+    const tooSoon = await request('POST', resendPath);
+    assert.ok(Number(tooSoon.headers.get('retry-after')) > 0);
+    await checkError(tooSoon, 429, 'VERIFICATION_RESEND_RATE_LIMITED');
+    await client
+      .update(emailVerifications)
+      .set({ createdAt: new Date(Date.now() - 61_000) })
+      .where(eq(emailVerifications.id, verification.id));
+    const resends = await Promise.all([request('POST', resendPath), request('POST', resendPath)]);
+    assert.deepEqual(resends.map(({ status }) => status).sort(), [200, 429]);
+    const replacement = await findEvent('EmailVerificationRequested', email, first.eventId);
+    assert.notEqual(replacement.data.code, code);
+    await checkError(await request('POST', verifyPath, { code }), 400, 'VERIFICATION_CODE_INVALID');
+
+    const verified = await request('POST', verifyPath, { code: replacement.data.code });
+    assert.equal(verified.status, 200);
+    assert.deepEqual(await verified.json(), { id: submitted.id, status: 'pending' });
+    await findEvent('RegistrationSubmitted', email);
+    await checkError(
+      await request('POST', verifyPath, { code: replacement.data.code }),
+      400,
+      'VERIFICATION_CODE_INVALID',
+    );
+
+    const approvals = await Promise.all([
+      request('PATCH', path, { decision: 'approve' }, adminToken),
+      request('PATCH', path, { decision: 'approve' }, adminToken),
+    ]);
+    assert.deepEqual(approvals.map(({ status }) => status).sort(), [200, 409]);
+    const approved = await findEvent('RegistrationApproved', email);
+    assert.equal(approved.version, 2);
+    assert.equal(approved.data.registrationRequestId, submitted.id);
+    assert.ok(typeof approved.data.token === 'string');
+    const [organization] = await client
+      .select()
+      .from(organizations)
+      .where(eq(organizations.name, companyName));
+    assert.equal(organization.businessNumber, business.businessNumber);
+    assert.equal(organization.maintenanceMode, 'self');
+    const [clientAdmin] = await client.select().from(users).where(eq(users.email, email));
+    assert.deepEqual(
+      [clientAdmin.role, clientAdmin.status, clientAdmin.language, clientAdmin.organizationId],
+      ['client_admin', 'invited', 'sq', organization.id],
+    );
+    const [invitation] = await client
+      .select()
+      .from(invitations)
+      .where(eq(invitations.userId, clientAdmin.id));
+    assert.equal(
+      invitation.tokenHash,
+      createHash('sha256').update(approved.data.token).digest('hex'),
+    );
+    const activated = await fetch(base + '/auth/activate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: approved.data.token, password }),
+    });
+    assert.equal(activated.status, 204);
+
+    const buildingEmail = prefix + 'building@example.test';
+    const building = await request('POST', '', {
+      organizationType: 'building',
+      buildingName: 'Building',
+      unitCount: 12,
+      fullName: 'Building Admin',
+      email: buildingEmail,
+    });
+    assert.equal(building.status, 201);
+    const buildingPath = '/' + ((await building.json()) as { id: string }).id;
+    const buildingCode = await findEvent('EmailVerificationRequested', buildingEmail);
+    assert.equal(
+      (await request('POST', buildingPath + '/verify', { code: buildingCode.data.code })).status,
+      200,
+    );
+    assert.equal(
+      (await request('PATCH', buildingPath, { decision: 'reject', reason: '   ' }, adminToken))
+        .status,
+      400,
+    );
+    const reason = 'Details could not be confirmed.';
+    const rejected = await request(
+      'PATCH',
+      buildingPath,
+      { decision: 'reject', reason },
+      adminToken,
+    );
+    assert.equal(rejected.status, 200);
+    assert.equal((await findEvent('RegistrationRejected', buildingEmail)).data.reason, reason);
+    const details = await request('GET', buildingPath, undefined, adminToken);
+    assert.equal(details.status, 200);
+    const state = (await details.json()) as { status: string; reason: string; reviewedBy: string };
+    assert.deepEqual(
+      [state.status, state.reason, state.reviewedBy],
+      ['rejected', reason, admin.id],
+    );
   },
 );

@@ -22,6 +22,13 @@
       "when": 1797105618871,
       "tag": "0002_identity-accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797116837844,
+      "tag": "0003_registration",
+      "breakpoints": true
     }
   ]
 }

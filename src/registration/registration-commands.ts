@@ -1,0 +1,290 @@
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  NotFoundException,
+} from '@nestjs/common';
+import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import type { AccountTransaction } from '../auth/account-store';
+import { AuthKeys } from '../auth/auth-keys';
+import { Database } from '../database/database';
+import {
+  emailVerifications,
+  identityEvents,
+  registrationRequests,
+  users,
+  type RegistrationRequest,
+} from '../database/identity-schema';
+import type { SubmitRegistrationDto } from './registration-dto';
+
+const verificationLifetimeMs = 15 * 60_000;
+const resendDelayMs = 60_000;
+const attemptLimit = 5;
+
+type VerificationReceipt = {
+  id: string;
+  status: 'pending_verification';
+  expiresAt: Date;
+};
+
+export function emailInUse() {
+  return new ConflictException({ code: 'EMAIL_IN_USE', message: 'Email is already in use' });
+}
+
+export async function lockRegistration(
+  transaction: AccountTransaction,
+  id: string,
+): Promise<RegistrationRequest | undefined> {
+  const [request] = await transaction
+    .select()
+    .from(registrationRequests)
+    .where(eq(registrationRequests.id, id))
+    .for('update');
+  return request;
+}
+
+async function latestVerification(
+  transaction: AccountTransaction,
+  id: string,
+): Promise<typeof emailVerifications.$inferSelect | undefined> {
+  const [verification] = await transaction
+    .select()
+    .from(emailVerifications)
+    .where(eq(emailVerifications.registrationRequestId, id))
+    .orderBy(desc(emailVerifications.createdAt), desc(emailVerifications.id))
+    .limit(1);
+  return verification;
+}
+
+async function issueVerification(
+  transaction: AccountTransaction,
+  keys: AuthKeys,
+  request: RegistrationRequest,
+  now: Date,
+  previousCode?: string,
+): Promise<VerificationReceipt> {
+  let verificationId: string;
+  let code: string;
+  do {
+    verificationId = randomUUID();
+    code = keys.verificationCode(verificationId);
+  } while (code === previousCode);
+
+  const expiresAt = new Date(now.getTime() + verificationLifetimeMs);
+  await transaction.insert(emailVerifications).values({
+    id: verificationId,
+    registrationRequestId: request.id,
+    tokenHash: keys.hashVerificationCode(verificationId, code),
+    createdAt: now,
+    expiresAt,
+  });
+  await transaction.insert(identityEvents).values({
+    occurredAt: now,
+    event: {
+      type: 'EmailVerificationRequested',
+      data: {
+        registrationRequestId: request.id,
+        verificationId,
+        email: request.email,
+        language: request.language,
+        expiresAt: expiresAt.toISOString(),
+      },
+    },
+  });
+  return { id: request.id, status: 'pending_verification', expiresAt };
+}
+
+export class SubmitRegistrationCommand extends Command<VerificationReceipt> {
+  constructor(
+    readonly input: SubmitRegistrationDto,
+    readonly language: RegistrationRequest['language'],
+  ) {
+    super();
+  }
+}
+
+@CommandHandler(SubmitRegistrationCommand)
+export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistrationCommand> {
+  constructor(
+    private readonly database: Database,
+    private readonly keys: AuthKeys,
+  ) {}
+
+  execute({ input, language }: SubmitRegistrationCommand) {
+    return this.database.client.transaction(async (transaction) => {
+      const { email, fullName, organizationType } = input;
+      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
+
+      const existingUser = await transaction.query.users.findFirst({
+        columns: { id: true },
+        where: sql`lower(${users.email}) = ${email}`,
+      });
+      if (existingUser) throw emailInUse();
+
+      const existingRequest = await transaction.query.registrationRequests.findFirst({
+        columns: { id: true },
+        where: and(
+          sql`lower(${registrationRequests.email}) = ${email}`,
+          inArray(registrationRequests.status, ['pending_verification', 'pending']),
+        ),
+      });
+      if (existingRequest) throw emailInUse();
+
+      const building = organizationType === 'building';
+      const now = new Date();
+      const [request] = await transaction
+        .insert(registrationRequests)
+        .values({
+          email,
+          fullName,
+          organizationType,
+          organizationName: (building ? input.buildingName : input.organizationName) ?? fullName,
+          businessNumber: organizationType === 'business' ? input.businessNumber : null,
+          buildingName: building ? input.buildingName : null,
+          unitCount: building ? input.unitCount : null,
+          phone: input.phone,
+          maintenanceMode: input.maintenanceMode ?? 'managed',
+          language,
+          status: 'pending_verification',
+          createdAt: now,
+        })
+        .returning();
+      return issueVerification(transaction, this.keys, request, now);
+    });
+  }
+}
+
+export class VerifyRegistrationCommand extends Command<{ id: string; status: 'pending' }> {
+  constructor(
+    readonly id: string,
+    readonly code: string,
+  ) {
+    super();
+  }
+}
+
+@CommandHandler(VerifyRegistrationCommand)
+export class VerifyRegistrationHandler implements ICommandHandler<VerifyRegistrationCommand> {
+  constructor(
+    private readonly database: Database,
+    private readonly keys: AuthKeys,
+  ) {}
+
+  async execute({ id, code }: VerifyRegistrationCommand) {
+    const verified = await this.database.client.transaction(async (transaction) => {
+      const request = await lockRegistration(transaction, id);
+      if (request?.status !== 'pending_verification') return false;
+
+      const verification = await latestVerification(transaction, id);
+      if (!verification || verification.usedAt) return false;
+
+      const now = new Date();
+      if (verification.expiresAt <= now) {
+        throw new BadRequestException({
+          code: 'VERIFICATION_CODE_EXPIRED',
+          message: 'Verification code has expired',
+        });
+      }
+      if (verification.attempts >= attemptLimit) return false;
+
+      const received = Buffer.from(this.keys.hashVerificationCode(verification.id, code));
+      const expected = Buffer.from(verification.tokenHash);
+      if (received.length !== expected.length || !timingSafeEqual(received, expected)) {
+        await transaction
+          .update(emailVerifications)
+          .set({ attempts: verification.attempts + 1 })
+          .where(eq(emailVerifications.id, verification.id));
+        return false;
+      }
+
+      await transaction
+        .update(emailVerifications)
+        .set({ usedAt: now })
+        .where(eq(emailVerifications.id, verification.id));
+      await transaction
+        .update(registrationRequests)
+        .set({ status: 'pending' })
+        .where(eq(registrationRequests.id, id));
+      await transaction.insert(identityEvents).values({
+        occurredAt: now,
+        event: {
+          type: 'RegistrationSubmitted',
+          data: {
+            registrationRequestId: id,
+            organizationType: request.organizationType,
+            email: request.email,
+            language: request.language,
+          },
+        },
+      });
+      return true;
+    });
+
+    if (!verified) {
+      throw new BadRequestException({
+        code: 'VERIFICATION_CODE_INVALID',
+        message: 'Verification code is invalid',
+      });
+    }
+    return { id, status: 'pending' as const };
+  }
+}
+
+export class ResendVerificationCommand extends Command<VerificationReceipt> {
+  constructor(readonly id: string) {
+    super();
+  }
+}
+
+@CommandHandler(ResendVerificationCommand)
+export class ResendVerificationHandler implements ICommandHandler<ResendVerificationCommand> {
+  constructor(
+    private readonly database: Database,
+    private readonly keys: AuthKeys,
+  ) {}
+
+  execute({ id }: ResendVerificationCommand) {
+    return this.database.client.transaction(async (transaction) => {
+      const request = await lockRegistration(transaction, id);
+      if (!request) throw new NotFoundException('Registration request not found');
+      if (request.status !== 'pending_verification') {
+        throw new ConflictException({
+          code: 'REGISTRATION_NOT_PENDING_VERIFICATION',
+          message: 'Registration is not awaiting verification',
+        });
+      }
+
+      const verification = await latestVerification(transaction, id);
+      const now = new Date();
+      if (verification) {
+        const retryAfter = Math.ceil(
+          (verification.createdAt.getTime() + resendDelayMs - now.getTime()) / 1_000,
+        );
+        if (retryAfter > 0) {
+          throw new HttpException(
+            {
+              code: 'VERIFICATION_RESEND_RATE_LIMITED',
+              message: 'Please wait before requesting another verification code',
+              retryAfter,
+            },
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        await transaction
+          .update(emailVerifications)
+          .set({ usedAt: now })
+          .where(
+            and(
+              eq(emailVerifications.registrationRequestId, id),
+              isNull(emailVerifications.usedAt),
+            ),
+          );
+      }
+      const previousCode = verification && this.keys.verificationCode(verification.id);
+      return issueVerification(transaction, this.keys, request, now, previousCode);
+    });
+  }
+}
