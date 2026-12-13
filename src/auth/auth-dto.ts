@@ -14,7 +14,7 @@ import { authClient, type AuthClient } from '../database/identity-schema';
 export const passwordMinLength = 15;
 export const passwordMaxLength = 128;
 
-class EmailDto {
+export class EmailDto {
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toLowerCase() : value,
   )

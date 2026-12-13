@@ -106,11 +106,16 @@ export class IdentityEvents implements OnApplicationBootstrap, OnModuleDestroy {
         }
         return;
       }
-      case 'RegistrationApproved': {
+      case 'RegistrationApproved':
+      case 'UserInvited': {
         const { invitationId, ...data } = event.data;
-        const token = this.keys.registrationInvitation(invitationId);
+        const token = this.keys.invitationToken(invitationId);
         if (await this.hasValidToken(transaction, invitations, invitationId, hashToken(token))) {
-          return { type: event.type, version: 2, data: { ...data, token } };
+          return {
+            type: event.type,
+            version: event.type === 'RegistrationApproved' ? 2 : 1,
+            data: { ...data, token },
+          };
         }
         return;
       }

@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { and, eq, isNull, type SQL } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import type { Database } from '../database/database';
@@ -12,6 +12,10 @@ import {
 } from '../database/identity-schema';
 
 export type AccountTransaction = Pick<Database['client'], 'select' | 'insert' | 'update'>;
+
+export function emailInUse() {
+  return new ConflictException({ code: 'EMAIL_IN_USE', message: 'Email is already in use' });
+}
 
 export function hashToken(token: string) {
   return createHash('sha256').update(token).digest('hex');
@@ -39,6 +43,12 @@ export function userState(user: User): UserState {
     active: user.status === 'active',
   };
 }
+
+export function userRecord(user: User) {
+  return { ...userState(user), status: user.status, createdAt: user.createdAt };
+}
+
+export type UserRecord = ReturnType<typeof userRecord>;
 
 export function revokeRefreshTokens(transaction: AccountTransaction, userId: string, now: Date) {
   return transaction
@@ -72,17 +82,18 @@ export async function replacePassword(
 export async function requireActiveOrganization(
   transaction: AccountTransaction,
   organizationId: string | null,
+  lock = true,
 ) {
   if (!organizationId) return null;
 
-  const [organization] = await transaction
+  const lookup = transaction
     .select({
       status: organizations.status,
       maintenanceMode: organizations.maintenanceMode,
     })
     .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .for('share');
+    .where(eq(organizations.id, organizationId));
+  const [organization] = await (lock ? lookup.for('share') : lookup);
   if (organization?.status !== 'active') {
     throw new ForbiddenException({
       code: 'AUTH_ORGANIZATION_SUSPENDED',
@@ -92,12 +103,12 @@ export async function requireActiveOrganization(
   return organization.maintenanceMode;
 }
 
-export function requireActiveUser(transaction: AccountTransaction, user: User) {
+export function requireActiveUser(transaction: AccountTransaction, user: User, lock = true) {
   if (user.status !== 'active') {
     throw new ForbiddenException({
       code: 'AUTH_USER_INACTIVE',
       message: 'User account is inactive',
     });
   }
-  return requireActiveOrganization(transaction, user.organizationId);
+  return requireActiveOrganization(transaction, user.organizationId, lock);
 }

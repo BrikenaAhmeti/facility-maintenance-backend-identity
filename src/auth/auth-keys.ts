@@ -61,7 +61,7 @@ export class AuthKeys {
       .digest('hex');
   }
 
-  registrationInvitation(id: string) {
+  invitationToken(id: string) {
     return createHmac('sha256', this.registrationKey)
       .update('invite:' + id)
       .digest('base64url');

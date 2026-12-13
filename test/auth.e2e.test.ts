@@ -6,6 +6,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:c
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { AccessTokenSigner } from '../src/auth/access-token';
+import type { UserRecord } from '../src/auth/account-store';
 import { hashPassword } from '../src/auth/password-hash';
 import { Database } from '../src/database/database';
 import {
@@ -722,5 +723,259 @@ test(
       [state.status, state.reason, state.reviewedBy],
       ['rejected', reason, admin.id],
     );
+  },
+);
+
+test(
+  'user management scopes invitations and edits, rotates activation tokens, and revokes sessions',
+  { skip: process.env.E2E_USE_SERVICES !== 'true', timeout: 30_000 },
+  async (context) => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    process.env.JWT_PUBLIC_KEY = publicKey.export({ type: 'spki', format: 'pem' });
+    process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
+    process.env.CORS_ORIGIN = 'https://frontend.example.test';
+    const app = await createApp({ logger: false });
+    const { client } = app.get(Database);
+    const prefix = 'user-management-' + randomBytes(5).toString('hex');
+    const selfId = randomUUID();
+    const managedId = randomUUID();
+    const email = (name: string) => prefix + '-' + name + '@example.test';
+    context.after(async () => {
+      try {
+        await client
+          .delete(identityEvents)
+          .where(sql`${identityEvents.event}->'data'->>'email' like ${prefix + '%'}`);
+        await client.delete(users).where(sql`${users.email} like ${prefix + '%'}`);
+        await client
+          .delete(organizations)
+          .where(sql`${organizations.id} in (${selfId}, ${managedId})`);
+      } finally {
+        await app.close();
+      }
+    });
+
+    const events: EventEnvelope<Record<string, unknown>>[] = [];
+    const publisher = app.get(EventPublisher);
+    const publish = publisher.publish.bind(publisher);
+    context.mock.method(publisher, 'publish', async (event: NewEvent) => {
+      if (
+        !isRecord(event.data) ||
+        typeof event.data.email !== 'string' ||
+        !event.data.email.startsWith(prefix)
+      ) {
+        return publish(event);
+      }
+      assert.ok(event.eventId && event.occurredAt);
+      const envelope = {
+        ...event,
+        data: event.data,
+        eventId: event.eventId,
+        occurredAt: event.occurredAt,
+        producer: 'identity',
+      };
+      events.push(envelope);
+      return envelope;
+    });
+
+    async function findEvent(type: string, recipient: string, previousId?: string) {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const event = events.find(
+          (event) =>
+            event.type === type && event.data.email === recipient && event.eventId !== previousId,
+        );
+        if (event) return event;
+        await setTimeout(25);
+      }
+      assert.fail(type + ' was not published');
+    }
+
+    await migrate(client, { migrationsFolder: 'migrations' });
+    await client.insert(organizations).values([
+      { id: selfId, name: 'Self-managed test', type: 'business', maintenanceMode: 'self' },
+      { id: managedId, name: 'Managed test', type: 'business', maintenanceMode: 'managed' },
+    ]);
+    const password = randomBytes(24).toString('base64url');
+    const passwordHash = await hashPassword(password);
+    const [platformAdmin, selfAdmin, managedAdmin] = await client
+      .insert(users)
+      .values([
+        {
+          fullName: 'Platform Admin',
+          email: email('platform'),
+          role: 'platform_admin',
+          status: 'active',
+          passwordHash,
+        },
+        {
+          fullName: 'Client Admin',
+          email: email('self'),
+          role: 'client_admin',
+          status: 'active',
+          passwordHash,
+          organizationId: selfId,
+        },
+        {
+          fullName: 'Client Admin',
+          email: email('managed'),
+          role: 'client_admin',
+          status: 'active',
+          passwordHash,
+          organizationId: managedId,
+        },
+      ])
+      .returning();
+    const signer = app.get(AccessTokenSigner);
+    const platformToken = await signer.sign(platformAdmin, null);
+    const selfToken = await signer.sign(selfAdmin, 'self');
+    const managedToken = await signer.sign(managedAdmin, 'managed');
+    await app.listen(0, '127.0.0.1');
+    const base = (await app.getUrl()) + '/api/v1';
+
+    function request(method: string, path: string, token?: string, body?: object) {
+      const headers = new Headers({ 'content-type': 'application/json' });
+      if (token) headers.set('authorization', 'Bearer ' + token);
+      return fetch(base + path, { method, headers, body: body && JSON.stringify(body) });
+    }
+
+    const dispatcherEmail = email('dispatcher');
+    const invite = '/users/invitations';
+    const dispatcher = {
+      email: ' ' + dispatcherEmail.toUpperCase() + ' ',
+      fullName: 'Dispatcher',
+      role: 'dispatcher',
+      language: 'sq',
+    };
+    const invites = await Promise.all([
+      request('POST', invite, platformToken, dispatcher),
+      request('POST', invite, platformToken, dispatcher),
+    ]);
+    assert.deepEqual(invites.map(({ status }) => status).sort(), [201, 409]);
+    const invited = (await invites.find(({ status }) => status === 201)?.json()) as UserRecord;
+    assert.equal(invited.email, dispatcherEmail);
+    assert.equal(invited.orgId, null);
+    assert.equal(invited.status, 'invited');
+    assert.ok(!('passwordHash' in invited) && !('token' in invited));
+    const dispatcherPath = '/users/' + invited.userId;
+
+    const technician = {
+      email: email('tech'),
+      fullName: '% Technician',
+      role: 'client_technician',
+    };
+    assert.equal((await request('POST', invite, platformToken, technician)).status, 403);
+    assert.equal((await request('POST', invite, managedToken, technician)).status, 403);
+    assert.equal(
+      (await request('POST', invite, selfToken, { ...technician, orgId: managedId })).status,
+      400,
+    );
+    const tech = await request('POST', invite, selfToken, technician);
+    assert.equal(tech.status, 201);
+    const techRecord = (await tech.json()) as UserRecord;
+    assert.equal(techRecord.orgId, selfId);
+    const techPath = '/users/' + techRecord.userId;
+    const member = await request('POST', invite, managedToken, {
+      email: email('member'),
+      fullName: 'Client User',
+      role: 'client_user',
+    });
+    assert.equal(member.status, 201);
+    assert.equal(((await member.json()) as UserRecord).orgId, managedId);
+
+    assert.equal((await request('GET', '/users')).status, 401);
+    assert.equal((await request('GET', '/users?orgId=' + managedId, selfToken)).status, 403);
+    const list = await request('GET', '/users?page=1&pageSize=1', selfToken);
+    assert.equal(list.status, 200);
+    const page = (await list.json()) as { data: UserRecord[]; meta: unknown };
+    assert.deepEqual(page.meta, { page: 1, pageSize: 1, total: 2, totalPages: 2 });
+    assert.equal(page.data[0].orgId, selfId);
+    const filtered = await request(
+      'GET',
+      '/users?orgId=' + selfId + '&role=client_technician&status=invited&search=%25+TECH',
+      platformToken,
+    );
+    assert.equal(filtered.status, 200);
+    assert.deepEqual(
+      ((await filtered.json()) as { data: UserRecord[] }).data.map(({ userId }) => userId),
+      [techRecord.userId],
+    );
+
+    assert.equal((await request('PATCH', techPath, managedToken, { skills: [] })).status, 404);
+    assert.equal(
+      (await request('PATCH', techPath + '/status', managedToken, { status: 'deactivated' }))
+        .status,
+      404,
+    );
+    assert.equal(
+      (await request('POST', techPath + '/resend-invitation', managedToken)).status,
+      404,
+    );
+    assert.equal((await request('PATCH', techPath, selfToken, { unitIds: null })).status, 400);
+    const changes = { skills: ['electrical'], unitIds: ['unit-2'] };
+    const edited = await request('PATCH', techPath, selfToken, changes);
+    assert.equal(edited.status, 200);
+    const updated = await findEvent('UserUpdated', technician.email);
+    assert.deepEqual(updated.data.skills, changes.skills);
+    assert.deepEqual(updated.data.unitIds, changes.unitIds);
+
+    const initial = await findEvent('UserInvited', dispatcherEmail);
+    assert.equal(initial.version, 1);
+    assert.deepEqual(Object.keys(initial.data).sort(), ['email', 'language', 'token']);
+    assert.equal(initial.data.language, 'sq');
+    assert.equal(typeof initial.data.token, 'string');
+    assert.equal(
+      (await request('PATCH', dispatcherPath + '/status', platformToken, { status: 'active' }))
+        .status,
+      409,
+    );
+    assert.equal(
+      (await request('POST', dispatcherPath + '/resend-invitation', platformToken)).status,
+      204,
+    );
+    const renewed = await findEvent('UserInvited', dispatcherEmail, initial.eventId);
+    assert.notEqual(initial.data.token, renewed.data.token);
+    assert.equal(
+      (await request('POST', '/auth/activate', undefined, { token: initial.data.token, password }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await request('POST', '/auth/activate', undefined, { token: renewed.data.token, password }))
+        .status,
+      204,
+    );
+    assert.equal(
+      (await request('POST', dispatcherPath + '/resend-invitation', platformToken)).status,
+      409,
+    );
+
+    const login = await request('POST', '/auth/login', undefined, {
+      email: dispatcherEmail,
+      password,
+      client: 'mobile',
+    });
+    assert.equal(login.status, 200);
+    const session = (await login.json()) as TokenResponse;
+    assert.equal(
+      (await request('GET', '/users?orgId=' + managedId, session.accessToken)).status,
+      200,
+    );
+    assert.equal((await request('POST', invite, session.accessToken, technician)).status, 403);
+    const deactivated = await request('PATCH', dispatcherPath + '/status', platformToken, {
+      status: 'deactivated',
+    });
+    assert.equal(deactivated.status, 200);
+    assert.equal((await findEvent('UserDeactivated', dispatcherEmail)).data.active, false);
+    assert.equal((await request('GET', '/users', session.accessToken)).status, 403);
+    const refresh = await request('POST', '/auth/refresh', undefined, {
+      refreshToken: session.refreshToken,
+      client: 'mobile',
+    });
+    assert.equal(refresh.status, 401);
+    const [stored] = await client
+      .select()
+      .from(refreshTokens)
+      .where(eq(refreshTokens.userId, invited.userId));
+    assert.ok(stored.revokedAt);
   },
 );

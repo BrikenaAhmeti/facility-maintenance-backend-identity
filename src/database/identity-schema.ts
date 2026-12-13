@@ -193,7 +193,11 @@ type RegistrationRecipient = Pick<RegistrationRequest, 'email' | 'language'>;
 type RegistrationReference = RegistrationRecipient & { registrationRequestId: string };
 
 export type IdentityEvent =
-  | { type: 'UserActivated' | 'UserUpdated'; data: UserState }
+  | { type: 'UserActivated' | 'UserUpdated' | 'UserDeactivated'; data: UserState }
+  | {
+      type: 'UserInvited';
+      data: Pick<User, 'email' | 'language'> & { invitationId: string };
+    }
   | {
       type: 'PasswordResetRequested';
       data: Pick<UserState, 'userId' | 'email' | 'language'> & {

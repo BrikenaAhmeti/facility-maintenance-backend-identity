@@ -8,7 +8,7 @@ import {
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import type { AccountTransaction } from '../auth/account-store';
+import { emailInUse, type AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
 import { Database } from '../database/database';
 import {
@@ -29,10 +29,6 @@ type VerificationReceipt = {
   status: 'pending_verification';
   expiresAt: Date;
 };
-
-export function emailInUse() {
-  return new ConflictException({ code: 'EMAIL_IN_USE', message: 'Email is already in use' });
-}
 
 export async function lockRegistration(
   transaction: AccountTransaction,

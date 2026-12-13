@@ -31,10 +31,24 @@ import {
   UpdateProfileHandler,
 } from './users/profile-commands';
 import { ProfileController } from './users/profile-controller';
+import {
+  InviteUserHandler,
+  ResendInvitationHandler,
+  UpdateUserHandler,
+  UpdateUserStatusHandler,
+} from './users/user-management-commands';
+import { UserManagementController } from './users/user-management-controller';
+import { ListUsersHandler } from './users/user-management-queries';
 
 @Module({
   imports: [SharedModule.forService('identity')],
-  controllers: [HealthController, AuthController, ProfileController, RegistrationController],
+  controllers: [
+    HealthController,
+    AuthController,
+    ProfileController,
+    RegistrationController,
+    UserManagementController,
+  ],
   providers: [
     Database,
     AuthKeys,
@@ -58,6 +72,11 @@ import { ProfileController } from './users/profile-controller';
     ListRegistrationsHandler,
     GetRegistrationHandler,
     ReviewRegistrationHandler,
+    InviteUserHandler,
+    ListUsersHandler,
+    UpdateUserHandler,
+    UpdateUserStatusHandler,
+    ResendInvitationHandler,
   ],
 })
 export class AppModule {}

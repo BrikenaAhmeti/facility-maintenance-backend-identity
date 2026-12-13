@@ -7,23 +7,20 @@ import {
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { isUUID } from 'class-validator';
 import { and, eq } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
-import { hashToken, type AccountTransaction } from '../auth/account-store';
+import { emailInUse, type AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
+import { createInvitation } from '../auth/invitation-store';
 import { Database } from '../database/database';
 import {
   identityEvents,
-  invitations,
   organizations,
   registrationRequests,
   users,
   type IdentityEvent,
   type RegistrationRequest,
 } from '../database/identity-schema';
-import { emailInUse, lockRegistration } from './registration-commands';
+import { lockRegistration } from './registration-commands';
 import type { ReviewRegistrationDto } from './registration-dto';
-
-const invitationLifetimeMs = 7 * 24 * 60 * 60_000;
 
 export class ReviewRegistrationCommand extends Command<RegistrationRequest> {
   constructor(
@@ -127,14 +124,12 @@ export class ReviewRegistrationHandler implements ICommandHandler<ReviewRegistra
       .returning({ id: users.id });
     if (!admin) throw emailInUse();
 
-    const invitationId = randomUUID();
-    const expiresAt = new Date(now.getTime() + invitationLifetimeMs);
-    await transaction.insert(invitations).values({
-      id: invitationId,
-      userId: admin.id,
-      tokenHash: hashToken(this.keys.registrationInvitation(invitationId)),
-      expiresAt,
-    });
+    const { invitationId, expiresAt } = await createInvitation(
+      transaction,
+      this.keys,
+      admin.id,
+      now,
+    );
     return {
       type: 'RegistrationApproved',
       data: {
