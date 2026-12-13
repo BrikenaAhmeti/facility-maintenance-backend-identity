@@ -18,13 +18,10 @@ import {
   userLanguage,
   type RegistrationRequest,
 } from '../database/identity-schema';
+import { PaginationDto } from '../pagination';
 
 function trim({ value }: { value: unknown }) {
   return typeof value === 'string' ? value.trim() : value;
-}
-
-function queryInteger({ value }: { value: unknown }) {
-  return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
 }
 
 const maxInteger = 2_147_483_647;
@@ -102,22 +99,10 @@ export class VerifyRegistrationDto {
   code!: string;
 }
 
-export class ListRegistrationsDto {
+export class ListRegistrationsDto extends PaginationDto {
   @IsOptional()
   @IsIn(registrationRequestStatus.enumValues)
   status?: RegistrationRequest['status'];
-
-  @Transform(queryInteger)
-  @IsInt()
-  @Min(1)
-  @Max(maxInteger)
-  page = 1;
-
-  @Transform(queryInteger)
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  pageSize = 20;
 }
 
 export class ReviewRegistrationDto {

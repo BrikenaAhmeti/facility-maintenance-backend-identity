@@ -1,6 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import { invitations } from '../database/identity-schema';
+import { identityEvents, invitations, type User } from '../database/identity-schema';
 import { hashToken, type AccountTransaction } from './account-store';
 import type { AuthKeys } from './auth-keys';
 
@@ -28,4 +28,16 @@ export function invalidateInvitations(transaction: AccountTransaction, userId: s
     .update(invitations)
     .set({ usedAt: now })
     .where(and(eq(invitations.userId, userId), isNull(invitations.usedAt)));
+}
+
+export function queueUserInvitation(
+  transaction: AccountTransaction,
+  { email, language }: Pick<User, 'email' | 'language'>,
+  invitationId: string,
+  now: Date,
+) {
+  return transaction.insert(identityEvents).values({
+    occurredAt: now,
+    event: { type: 'UserInvited', data: { invitationId, email, language } },
+  });
 }

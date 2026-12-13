@@ -12,7 +12,11 @@ import {
   type UserRecord,
 } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
-import { createInvitation, invalidateInvitations } from '../auth/invitation-store';
+import {
+  createInvitation,
+  invalidateInvitations,
+  queueUserInvitation,
+} from '../auth/invitation-store';
 import { Database } from '../database/database';
 import { identityEvents, users, type User } from '../database/identity-schema';
 import { requireUserAccess, userManagers } from './user-management-access';
@@ -42,13 +46,7 @@ async function sendInvitation(
   now: Date,
 ) {
   const { invitationId } = await createInvitation(transaction, keys, user.id, now);
-  await transaction.insert(identityEvents).values({
-    occurredAt: now,
-    event: {
-      type: 'UserInvited',
-      data: { invitationId, email: user.email, language: user.language },
-    },
-  });
+  await queueUserInvitation(transaction, user, invitationId, now);
 }
 
 export class InviteUserCommand extends Command<UserRecord> {

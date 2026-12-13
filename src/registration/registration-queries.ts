@@ -3,14 +3,10 @@ import { Query, QueryHandler, type IQueryHandler } from '@nestjs/cqrs';
 import { count, desc, eq } from 'drizzle-orm';
 import { Database } from '../database/database';
 import { registrationRequests, type RegistrationRequest } from '../database/identity-schema';
+import { pageResult, type Page } from '../pagination';
 import type { ListRegistrationsDto } from './registration-dto';
 
-type RegistrationPage = {
-  data: RegistrationRequest[];
-  meta: { page: number; pageSize: number; total: number; totalPages: number };
-};
-
-export class ListRegistrationsQuery extends Query<RegistrationPage> {
+export class ListRegistrationsQuery extends Query<Page<RegistrationRequest>> {
   constructor(readonly filters: ListRegistrationsDto) {
     super();
   }
@@ -35,7 +31,7 @@ export class ListRegistrationsHandler implements IQueryHandler<ListRegistrations
           .orderBy(desc(registrationRequests.createdAt), desc(registrationRequests.id))
           .limit(pageSize)
           .offset((page - 1) * pageSize);
-        return { data, meta: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };
+        return pageResult(data, total, { page, pageSize });
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );

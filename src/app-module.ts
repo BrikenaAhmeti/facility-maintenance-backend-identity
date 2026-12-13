@@ -11,6 +11,9 @@ import { AuthKeys } from './auth/auth-keys';
 import { AuthRateLimit, LoginIpGuard } from './auth/auth-rate-limit';
 import { AuthSessions } from './auth/auth-sessions';
 import { IdentityEvents } from './auth/identity-events';
+import { CreateClientHandler, UpdateClientHandler } from './clients/client-commands';
+import { ClientController } from './clients/client-controller';
+import { GetClientHandler, ListClientsHandler } from './clients/client-queries';
 import { Database } from './database/database';
 import { HealthController } from './health/health-controller';
 import {
@@ -48,6 +51,7 @@ import { ListUsersHandler } from './users/user-management-queries';
     ProfileController,
     RegistrationController,
     UserManagementController,
+    ClientController,
   ],
   providers: [
     Database,
@@ -77,6 +81,10 @@ import { ListUsersHandler } from './users/user-management-queries';
     UpdateUserHandler,
     UpdateUserStatusHandler,
     ResendInvitationHandler,
+    CreateClientHandler,
+    UpdateClientHandler,
+    ListClientsHandler,
+    GetClientHandler,
   ],
 })
 export class AppModule {}

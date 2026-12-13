@@ -18,6 +18,7 @@ import {
   refreshTokens,
   registrationRequests,
   users,
+  type Organization,
 } from '../src/database/identity-schema';
 import { createApp } from '../src/main';
 import { isRecord, type EventEnvelope, type NewEvent } from '../src/shared/event';
@@ -418,7 +419,7 @@ test(
 );
 
 test(
-  'registration verifies, resends and reviews requests with one outcome per request',
+  'registration and client management create approved organizations',
   { skip: process.env.E2E_USE_SERVICES !== 'true', timeout: 30_000 },
   async (context) => {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -430,18 +431,20 @@ test(
     const prefix = 'registration-' + randomBytes(5).toString('hex') + '-';
     const companyName = 'Company ' + prefix;
     const matchingEmail = prefix + '%@example.test';
+    const matchingName = '%' + prefix + '%';
     const published: EventEnvelope<Record<string, unknown>>[] = [];
 
     context.after(async () => {
       try {
-        await client
-          .delete(identityEvents)
-          .where(sql`${identityEvents.event}->'data'->>'email' like ${matchingEmail}`);
+        await client.delete(identityEvents).where(
+          sql`${identityEvents.event}->'data'->>'email' like ${matchingEmail}
+              or ${identityEvents.event}->'data'->>'name' like ${matchingName}`,
+        );
         await client
           .delete(registrationRequests)
           .where(sql`${registrationRequests.email} like ${matchingEmail}`);
         await client.delete(users).where(sql`${users.email} like ${matchingEmail}`);
-        await client.delete(organizations).where(eq(organizations.name, companyName));
+        await client.delete(organizations).where(sql`${organizations.name} like ${matchingName}`);
       } finally {
         await app.close();
       }
@@ -452,8 +455,9 @@ test(
     context.mock.method(publisher, 'publish', async (event: NewEvent) => {
       if (
         !isRecord(event.data) ||
-        typeof event.data.email !== 'string' ||
-        !event.data.email.startsWith(prefix)
+        ![event.data.email, event.data.name].some(
+          (value) => typeof value === 'string' && value.includes(prefix),
+        )
       ) {
         return publish(event);
       }
@@ -468,12 +472,14 @@ test(
       published.push(envelope);
       return envelope;
     });
-    async function findEvent(type: string, email: string, previousId?: string) {
+    async function findEvent(type: string, reference: string, previousId?: string) {
       const deadline = Date.now() + 5_000;
       while (Date.now() < deadline) {
         const event = published.find(
           (message) =>
-            message.type === type && message.data.email === email && message.eventId !== previousId,
+            message.type === type &&
+            [message.data.email, message.data.name].includes(reference) &&
+            message.eventId !== previousId,
         );
         if (event) return event;
         await setTimeout(25);
@@ -511,10 +517,13 @@ test(
     const base = (await app.getUrl()) + '/api/v1';
     const resource = '/registration-requests';
     function request(method: string, path = '', body?: object, token?: string) {
+      return send(method, resource + path, body, token);
+    }
+    function send(method: string, path: string, body?: object, token?: string) {
       const headers = new Headers({ 'accept-language': 'sq-AL,en;q=0.8' });
       if (body) headers.set('content-type', 'application/json');
       if (token) headers.set('authorization', 'Bearer ' + token);
-      return fetch(base + resource + path, { method, headers, body: body && JSON.stringify(body) });
+      return fetch(base + path, { method, headers, body: body && JSON.stringify(body) });
     }
     async function checkError(response: Response, status: number, code: string) {
       assert.equal(response.status, status);
@@ -723,6 +732,81 @@ test(
       [state.status, state.reason, state.reviewedBy],
       ['rejected', reason, admin.id],
     );
+
+    await context.test('platform admins can create, update and suspend a client', async () => {
+      const input = {
+        name: prefix + '% Direct Client',
+        type: 'business',
+        businessNumber: 'direct-001',
+        admin: { email: prefix + 'direct@example.test', fullName: 'Direct Client Admin' },
+      };
+      assert.equal((await send('POST', '/clients', input, dispatcherToken)).status, 403);
+      assert.equal(
+        (await send('POST', '/clients', { ...input, businessNumber: null }, adminToken)).status,
+        400,
+      );
+      const created = await send('POST', '/clients', input, adminToken);
+      assert.equal(created.status, 201);
+      const record = (await created.json()) as Organization & { admin: UserRecord };
+      assert.equal(record.status, 'active');
+      assert.equal(record.maintenanceMode, 'managed');
+      assert.equal(record.admin.role, 'client_admin');
+      assert.equal(record.admin.status, 'invited');
+      assert.equal(record.admin.orgId, record.id);
+      assert.ok(!('token' in record) && !('passwordHash' in record.admin));
+      await checkError(await send('POST', '/clients', input, adminToken), 409, 'EMAIL_IN_USE');
+
+      const query = new URLSearchParams({ search: prefix.toUpperCase() + '%', pageSize: '1' });
+      const list = await send('GET', '/clients?' + query, undefined, adminToken);
+      assert.equal(list.status, 200);
+      const page = (await list.json()) as { data: Organization[]; meta: unknown };
+      assert.deepEqual(page.meta, { page: 1, pageSize: 1, total: 1, totalPages: 1 });
+      assert.equal(page.data[0].id, record.id);
+
+      const clientPath = '/clients/' + record.id;
+      assert.equal((await send('GET', clientPath, undefined, dispatcherToken)).status, 403);
+      const name = input.name + ' Updated';
+      assert.equal((await send('PATCH', clientPath, { name }, adminToken)).status, 200);
+      assert.equal(
+        (await send('PATCH', clientPath + '/mode', { maintenanceMode: 'self' }, adminToken)).status,
+        200,
+      );
+      const mode = await findEvent('ClientModeChanged', name);
+      assert.equal(mode.data.orgId, record.id);
+      assert.equal(mode.data.maintenanceMode, 'self');
+      const found = await send('GET', clientPath, undefined, adminToken);
+      assert.equal(found.status, 200);
+      assert.equal(((await found.json()) as Organization).name, name);
+
+      const invite = await findEvent('UserInvited', input.admin.email);
+      assert.equal(
+        (await send('POST', '/auth/activate', { token: invite.data.token, password })).status,
+        204,
+      );
+      const login = { email: input.admin.email, password, client: 'mobile' };
+      const session = await send('POST', '/auth/login', login);
+      assert.equal(session.status, 200);
+      const { refreshToken } = (await session.json()) as TokenResponse;
+      assert.equal(
+        (await send('PATCH', clientPath + '/status', { status: 'suspended' }, adminToken)).status,
+        200,
+      );
+      await checkError(
+        await send('POST', '/auth/login', login),
+        403,
+        'AUTH_ORGANIZATION_SUSPENDED',
+      );
+      await checkError(
+        await send('POST', '/auth/refresh', { client: 'mobile', refreshToken }),
+        403,
+        'AUTH_ORGANIZATION_SUSPENDED',
+      );
+      assert.equal(
+        (await send('PATCH', clientPath + '/status', { status: 'active' }, adminToken)).status,
+        200,
+      );
+      assert.equal((await send('POST', '/auth/login', login)).status, 200);
+    });
   },
 );
 

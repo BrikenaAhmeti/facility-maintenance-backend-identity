@@ -8,8 +8,13 @@ import {
   Length,
   Matches,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
-import { authClient, type AuthClient } from '../database/identity-schema';
+import { authClient, userLanguage, type AuthClient, type User } from '../database/identity-schema';
+
+function trim({ value }: { value: unknown }) {
+  return typeof value === 'string' ? value.trim() : value;
+}
 
 export const passwordMinLength = 15;
 export const passwordMaxLength = 128;
@@ -21,6 +26,23 @@ export class EmailDto {
   @IsEmail()
   @MaxLength(254)
   email!: string;
+}
+
+export class InvitationRecipientDto extends EmailDto {
+  @Transform(trim)
+  @IsString()
+  @Length(1, 120)
+  fullName!: string;
+
+  @Transform(trim)
+  @IsOptional()
+  @IsString()
+  @Length(1, 32)
+  phone?: string | null;
+
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsIn(userLanguage.enumValues)
+  language?: User['language'];
 }
 
 export class LoginDto extends EmailDto {

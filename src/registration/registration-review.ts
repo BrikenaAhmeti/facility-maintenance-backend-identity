@@ -7,13 +7,12 @@ import {
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { isUUID } from 'class-validator';
 import { and, eq } from 'drizzle-orm';
-import { emailInUse, type AccountTransaction } from '../auth/account-store';
+import type { AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
-import { createInvitation } from '../auth/invitation-store';
+import { createClient } from '../clients/client-store';
 import { Database } from '../database/database';
 import {
   identityEvents,
-  organizations,
   registrationRequests,
   users,
   type IdentityEvent,
@@ -98,43 +97,30 @@ export class ReviewRegistrationHandler implements ICommandHandler<ReviewRegistra
     request: RegistrationRequest,
     now: Date,
   ): Promise<IdentityEvent> {
-    const [{ id: organizationId }] = await transaction
-      .insert(organizations)
-      .values({
+    const { client, admin, invitationId, expiresAt } = await createClient(
+      transaction,
+      this.keys,
+      {
         name: request.organizationName,
         type: request.organizationType,
         maintenanceMode: request.maintenanceMode,
         businessNumber: request.businessNumber,
         buildingName: request.buildingName,
         unitCount: request.unitCount,
-      })
-      .returning({ id: organizations.id });
-    const [admin] = await transaction
-      .insert(users)
-      .values({
-        organizationId,
+      },
+      {
         email: request.email.trim().toLowerCase(),
         fullName: request.fullName,
         phone: request.phone,
         language: request.language,
-        role: 'client_admin',
-        status: 'invited',
-      })
-      .onConflictDoNothing()
-      .returning({ id: users.id });
-    if (!admin) throw emailInUse();
-
-    const { invitationId, expiresAt } = await createInvitation(
-      transaction,
-      this.keys,
-      admin.id,
+      },
       now,
     );
     return {
       type: 'RegistrationApproved',
       data: {
         registrationRequestId: request.id,
-        organizationId,
+        organizationId: client.id,
         userId: admin.id,
         email: request.email,
         language: request.language,

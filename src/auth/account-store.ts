@@ -29,7 +29,7 @@ export async function lockUser(
   return user;
 }
 
-export function userState(user: User): UserState {
+export function userState(user: Omit<User, 'passwordHash'>): UserState {
   return {
     userId: user.id,
     orgId: user.organizationId,

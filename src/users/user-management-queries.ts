@@ -4,15 +4,11 @@ import { and, count, desc, eq, ilike, or } from 'drizzle-orm';
 import { userRecord, type UserRecord } from '../auth/account-store';
 import { Database } from '../database/database';
 import { users } from '../database/identity-schema';
+import { pageResult, searchPattern, type Page } from '../pagination';
 import { requireUserAccess, userReaders } from './user-management-access';
 import type { ListUsersDto } from './user-management-dto';
 
-type UserPage = {
-  data: UserRecord[];
-  meta: { page: number; pageSize: number; total: number; totalPages: number };
-};
-
-export class ListUsersQuery extends Query<UserPage> {
+export class ListUsersQuery extends Query<Page<UserRecord>> {
   constructor(
     readonly actorId: string,
     readonly filters: ListUsersDto,
@@ -34,7 +30,7 @@ export class ListUsersHandler implements IQueryHandler<ListUsersQuery> {
         }
 
         const organizationId = actor.organizationId ?? orgId;
-        const pattern = search && '%' + search.replace(/[\\%_]/g, '\\$&') + '%';
+        const pattern = searchPattern(search);
         const filter = and(
           role && eq(users.role, role),
           status && eq(users.status, status),
@@ -49,10 +45,7 @@ export class ListUsersHandler implements IQueryHandler<ListUsersQuery> {
           .orderBy(desc(users.createdAt), desc(users.id))
           .limit(pageSize)
           .offset((page - 1) * pageSize);
-        return {
-          data: data.map(userRecord),
-          meta: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
-        };
+        return pageResult(data.map(userRecord), total, { page, pageSize });
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );

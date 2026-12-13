@@ -178,6 +178,7 @@ export const refreshTokens = pgTable(
 );
 
 export type User = typeof users.$inferSelect;
+export type Organization = typeof organizations.$inferSelect;
 export type RegistrationRequest = typeof registrationRequests.$inferSelect;
 
 export type UserState = Pick<
@@ -192,8 +193,14 @@ export type UserState = Pick<
 type RegistrationRecipient = Pick<RegistrationRequest, 'email' | 'language'>;
 type RegistrationReference = RegistrationRecipient & { registrationRequestId: string };
 
+export type ClientState = Omit<Organization, 'id' | 'createdAt'> & {
+  orgId: string;
+  createdAt: string;
+};
+
 export type IdentityEvent =
   | { type: 'UserActivated' | 'UserUpdated' | 'UserDeactivated'; data: UserState }
+  | { type: 'ClientUpdated' | 'ClientModeChanged'; data: ClientState }
   | {
       type: 'UserInvited';
       data: Pick<User, 'email' | 'language'> & { invitationId: string };
