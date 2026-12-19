@@ -3,6 +3,7 @@ import { loadEnvFile } from 'node:process';
 import { hashPassword } from '../auth/password-hash';
 import { Database } from './database';
 import { organizations, users } from './identity-schema';
+import { seedPlanCatalog } from './seed-plan-catalog';
 
 const privateClientId = 'd3db4a5b-16ee-4a8f-a7d6-b15c4e061c60';
 const buildingClientId = '3077fb27-1bbb-4e11-a873-e4423931b76d';
@@ -104,6 +105,7 @@ async function seed() {
     await database.client.transaction(async (transaction) => {
       await transaction.insert(organizations).values(seedOrganizations).onConflictDoNothing();
       await transaction.insert(users).values(accounts).onConflictDoNothing();
+      await seedPlanCatalog(transaction);
     });
   } finally {
     await database.onModuleDestroy();
