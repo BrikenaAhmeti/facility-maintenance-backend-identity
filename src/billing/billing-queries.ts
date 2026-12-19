@@ -20,7 +20,7 @@ import { requireUserAccess } from '../users/user-management-access';
 import { billingRoles, requireBillingScope } from './billing-access';
 import { paidThrough } from './billing-calendar';
 import type { InvoiceFiltersDto } from './billing-dto';
-import { readTerm, subscriptionState } from './billing-store';
+import { billingSuspension, readTerm, subscriptionState } from './billing-store';
 
 const snapshot = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 const historyColumns = {
@@ -174,7 +174,9 @@ export class GetSubscriptionHandler implements IQueryHandler<GetSubscriptionQuer
         .where(eq(subscriptions.id, subscriptionId));
       if (!subscription) throw new NotFoundException('Subscription not found');
       requireBillingScope(actor, subscription.organizationId);
-      return subscriptionState(subscription, await readTerm(transaction, subscriptionId));
+      const term = await readTerm(transaction, subscriptionId);
+      const suspendedAt = await billingSuspension(transaction, subscription.organizationId);
+      return subscriptionState(subscription, term, suspendedAt);
     }, snapshot);
   }
 }

@@ -26,6 +26,7 @@ import { calendarDate, dateStart } from './billing-calendar';
 import type { CashCorrectionDto, CashPreviewDto, RecordCashDto } from './billing-dto';
 import {
   canSettle,
+  billingSuspension,
   findInvoice,
   lockBillingAccount,
   nextTerm,
@@ -57,10 +58,17 @@ async function cashTerms(
       message: 'Collection date cannot be in the future',
     });
   }
-  const term = await nextTerm(transaction, subscription, periods, dateStart(collectedOn));
+  const suspendedAt = await billingSuspension(transaction, subscription.organizationId);
+  const term = await nextTerm(
+    transaction,
+    subscription,
+    periods,
+    dateStart(collectedOn),
+    suspendedAt ? new Date() : undefined,
+  );
   const price = await priceInvoice(transaction, account, periods);
   const startsOn = calendarDate(term.startsAt);
-  const renewalOn = subscription.status === 'active' ? startsOn : null;
+  const renewalOn = term.renewalOn;
   return {
     price,
     renewalOn,

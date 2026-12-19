@@ -1,16 +1,19 @@
 import { ConflictException, Injectable, UnprocessableEntityException } from '@nestjs/common';
-import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
+import { Command, CommandHandler, type CommandBus, type ICommandHandler } from '@nestjs/cqrs';
 import { and, eq } from 'drizzle-orm';
-import type { AccountTransaction } from '../auth/account-store';
+import { isOrganizationActive, type AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
-import { calendarDate } from '../billing/billing-calendar';
 import {
   canSettle,
   lockBillingAccount,
   nextTerm,
+  readTerm,
   subscriptionNotPayable,
   type BillingAccount,
 } from '../billing/billing-store';
+import { hasMissedReminder, markRenewalReminder, renewalNotice } from '../billing/renewal-notices';
+import { queueClientSnapshots, queueMemberAccess } from '../clients/client-snapshots';
+import { queueClientState } from '../clients/client-store';
 import {
   invoices,
   paymentAttempts,
@@ -22,10 +25,10 @@ import {
   type PaymentAttempt,
 } from '../database/checkout-schema';
 import { Database } from '../database/database';
-import { identityEvents, registrationRequests } from '../database/identity-schema';
+import { identityEvents, organizations, registrationRequests } from '../database/identity-schema';
 import { createRegistrationClient } from '../registration/registration-approval';
 import { checkoutInvoice, checkoutStatus, initialInvoice } from './checkout-store';
-import { TestPaymentAdapter } from './test-payment-adapter';
+import { TestPaymentAdapter, type PaymentOutcome } from './test-payment-adapter';
 
 type Settlement = {
   status: 'processed' | 'duplicate' | 'ignored';
@@ -38,6 +41,25 @@ export class SettlePaymentCommand extends Command<Settlement> {
   constructor(readonly callback: string) {
     super();
   }
+}
+
+export async function simulateInvoicePayment(
+  commands: CommandBus,
+  adapter: TestPaymentAdapter,
+  invoice: Settlement['checkout']['invoice'],
+  outcome?: PaymentOutcome,
+) {
+  if (!outcome || !invoice || invoice.paymentAttempt?.status !== 'pending') return;
+  const callback = await adapter.simulate(
+    {
+      invoiceId: invoice.id,
+      reference: invoice.paymentAttempt.id,
+      amountCents: invoice.totalCents,
+      currency: invoice.currency,
+    },
+    outcome,
+  );
+  return commands.execute(new SettlePaymentCommand(callback));
 }
 
 function callbackMismatch() {
@@ -74,20 +96,40 @@ export class PaymentSettlement {
       throw subscriptionNotPayable();
     }
     const { subscription } = account;
-    const term = await nextTerm(transaction, subscription, invoice.periods, firstStartsAt);
     const renewing = invoice.sequence !== initialInvoice;
-    if (renewing && invoice.renewalOn !== calendarDate(term.startsAt)) {
+    const [client] =
+      renewing && subscription.organizationId
+        ? await transaction
+            .select()
+            .from(organizations)
+            .where(eq(organizations.id, subscription.organizationId))
+            .for('update')
+        : [];
+    const previousTerm = renewing ? await readTerm(transaction, subscription.id) : undefined;
+    const term = await nextTerm(
+      transaction,
+      subscription,
+      invoice.periods,
+      firstStartsAt,
+      client?.billingSuspendedAt ? now : undefined,
+    );
+    if (renewing && (!client || !previousTerm || invoice.renewalOn !== term.renewalOn)) {
       throw subscriptionNotPayable();
     }
 
     let { request } = account;
     let organizationId = subscription.organizationId;
     if (!renewing) {
-      const { client } = await createRegistrationClient(transaction, this.keys, request, now);
-      organizationId = client.id;
+      const created = await createRegistrationClient(transaction, this.keys, request, now);
+      organizationId = created.client.id;
       await transaction
         .update(subscriptions)
-        .set({ status: 'active', organizationId })
+        .set({
+          status: 'active',
+          organizationId,
+          ownerId: created.admin.id,
+          anchorAt: term.startsAt,
+        })
         .where(eq(subscriptions.id, subscription.id));
       [request] = await transaction
         .update(registrationRequests)
@@ -132,6 +174,50 @@ export class PaymentSettlement {
         : { type: 'PaymentSucceeded', data: paid },
     });
 
+    if (client?.billingSuspendedAt) {
+      await transaction
+        .update(subscriptions)
+        .set({ anchorAt: term.startsAt })
+        .where(eq(subscriptions.id, subscription.id));
+      const [restored] = await transaction
+        .update(organizations)
+        .set({ billingSuspendedAt: null })
+        .where(eq(organizations.id, client.id))
+        .returning();
+      await queueClientState(transaction, restored);
+      await queueMemberAccess(transaction, restored, now);
+    }
+    if (
+      client &&
+      previousTerm &&
+      (client.billingSuspendedAt ||
+        (await hasMissedReminder(transaction, subscription.id, previousTerm.endsAt))) &&
+      (await markRenewalReminder(
+        transaction,
+        {
+          subscriptionId: subscription.id,
+          dueAt: previousTerm.endsAt,
+          kind: 'restored',
+        },
+        now,
+      ))
+    ) {
+      const notice = await renewalNotice(transaction, account, invoice, previousTerm.endsAt);
+      await transaction.insert(identityEvents).values({
+        occurredAt: now,
+        event: {
+          type: 'SubscriptionAccessRestored',
+          data: {
+            ...notice,
+            accessActive: isOrganizationActive({ ...client, billingSuspendedAt: null }),
+            manualHold: client.status === 'suspended',
+            paidThrough: term.paidThrough,
+          },
+        },
+      });
+    }
+    await queueClientSnapshots(transaction, organizationId, now);
+
     return { request, invoice: { ...invoice, status: 'paid' as const }, receipt, term };
   }
 
@@ -150,16 +236,20 @@ export class PaymentSettlement {
       .where(eq(paymentAttempts.id, attempt.id));
     const failure = { ...paymentReference(account.request.id, invoice, attempt), reason };
     const { subscription } = account;
+    const previousTerm =
+      invoice.sequence !== initialInvoice
+        ? await readTerm(transaction, subscription.id)
+        : undefined;
     await transaction.insert(identityEvents).values({
       eventId,
       occurredAt: now,
       event:
-        invoice.sequence !== initialInvoice && subscription.organizationId
+        previousTerm && subscription.organizationId
           ? {
               type: 'SubscriptionRenewalFailed',
               data: {
                 ...failure,
-                subscriptionId: subscription.id,
+                ...(await renewalNotice(transaction, account, invoice, previousTerm.endsAt)),
                 organizationId: subscription.organizationId,
               },
             }

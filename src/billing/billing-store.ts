@@ -15,11 +15,11 @@ import {
   type Invoice,
   type Subscription,
 } from '../database/checkout-schema';
-import type { RegistrationRequest } from '../database/identity-schema';
+import { organizations, type RegistrationRequest } from '../database/identity-schema';
 import type { Quote } from '../database/quote-schema';
 import { lockRegistration } from '../registration/registration-commands';
 import { readRegistrationQuote } from '../registration/registration-quote';
-import { calendarDate, paidThrough, termEnd } from './billing-calendar';
+import { calendarDate, paidThrough, renewalDeadlines, termEnd } from './billing-calendar';
 
 export type BillingAccount = { subscription: Subscription; request: RegistrationRequest };
 
@@ -92,6 +92,7 @@ export async function nextTerm(
   subscription: Subscription,
   periods: number,
   firstStartsAt: Date,
+  restartAt?: Date,
 ) {
   const annual = subscription.billingPeriod === 'annual';
   if (annual && periods !== 1) {
@@ -102,9 +103,9 @@ export async function nextTerm(
   }
 
   const latest = await readTerm(transaction, subscription.id);
-  const startsAt = latest?.endsAt ?? firstStartsAt;
-  let anchor = latest?.startsAt ?? startsAt;
-  if (latest && latest.sequence > initialInvoice) {
+  const startsAt = restartAt ?? latest?.endsAt ?? firstStartsAt;
+  let anchor = restartAt ?? subscription.anchorAt ?? latest?.startsAt ?? startsAt;
+  if (!restartAt && !subscription.anchorAt && latest && latest.sequence > initialInvoice) {
     const [first] = await transaction
       .select({ startsAt: subscriptionTerms.startsAt })
       .from(subscriptionTerms)
@@ -115,7 +116,12 @@ export async function nextTerm(
     anchor = first.startsAt;
   }
   const endsAt = termEnd(anchor, startsAt, annual ? 12 : periods);
-  return { startsAt, endsAt, paidThrough: paidThrough(endsAt) };
+  return {
+    startsAt,
+    endsAt,
+    paidThrough: paidThrough(endsAt),
+    renewalOn: latest ? calendarDate(latest.endsAt) : null,
+  };
 }
 
 export async function findInvoice(
@@ -239,9 +245,39 @@ export async function createInitialInvoice(
   return { subscription, invoice };
 }
 
+export async function openRenewalInvoice(
+  transaction: AccountTransaction,
+  account: BillingAccount,
+  renewalOn: string,
+) {
+  const { subscription } = account;
+  const existing = await findInvoice(transaction, subscription.id, renewalOn);
+  if (existing) return existing;
+  if (subscription.status !== 'active' || subscription.cancelAt) throw subscriptionNotPayable();
+  const term = await readTerm(transaction, subscription.id);
+  if (!term || calendarDate(term.endsAt) !== renewalOn) {
+    throw new ConflictException({
+      code: 'RENEWAL_DATE_CHANGED',
+      message: 'Refresh the subscription to get the next renewal date',
+    });
+  }
+  const price = await priceInvoice(transaction, account, 1);
+  return saveInvoice(transaction, subscription.id, renewalOn, 1, price);
+}
+
+export async function billingSuspension(transaction: AccountTransaction, orgId: string | null) {
+  if (!orgId) return null;
+  const [client] = await transaction
+    .select({ billingSuspendedAt: organizations.billingSuspendedAt })
+    .from(organizations)
+    .where(eq(organizations.id, orgId));
+  return client?.billingSuspendedAt ?? null;
+}
+
 export function subscriptionState(
   subscription: Subscription,
   term?: Awaited<ReturnType<typeof readTerm>>,
+  billingSuspendedAt: Date | null = null,
 ) {
   const { id, organizationId, billingPeriod, cancelAt } = subscription;
   return {
@@ -250,6 +286,8 @@ export function subscriptionState(
     billingPeriod,
     status: cancelAt && cancelAt <= new Date() ? 'cancelled' : subscription.status,
     cancelAt,
+    billingSuspendedAt,
+    graceEndsAt: term && !cancelAt ? renewalDeadlines(term.endsAt).graceEndsAt : null,
     paidThrough: term ? paidThrough(term.endsAt) : null,
     renewalOn:
       term && subscription.status === 'active' && !cancelAt ? calendarDate(term.endsAt) : null,

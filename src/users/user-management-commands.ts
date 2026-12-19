@@ -18,6 +18,7 @@ import {
   queueUserInvitation,
 } from '../auth/invitation-store';
 import { Database } from '../database/database';
+import { queueClientSnapshots } from '../clients/client-snapshots';
 import { identityEvents, users, type User } from '../database/identity-schema';
 import { requireUserAccess, userManagers } from './user-management-access';
 import type { InviteUserDto, UpdateUserDto } from './user-management-dto';
@@ -81,6 +82,7 @@ export class InviteUserHandler implements ICommandHandler<InviteUserCommand> {
       if (!user) throw emailInUse();
 
       await sendInvitation(transaction, this.keys, user, new Date());
+      await queueClientSnapshots(transaction, user.organizationId);
       return userRecord(user);
     });
   }
@@ -110,8 +112,9 @@ export class UpdateUserHandler implements ICommandHandler<UpdateUserCommand> {
         .set({ skills, unitIds })
         .where(eq(users.id, user.id))
         .returning();
+      const active = await queueClientSnapshots(transaction, updated.organizationId);
       await transaction.insert(identityEvents).values({
-        event: { type: 'UserUpdated', data: userState(updated) },
+        event: { type: 'UserUpdated', data: userState(updated, active) },
       });
       return userRecord(updated);
     });
@@ -157,11 +160,12 @@ export class UpdateUserStatusHandler implements ICommandHandler<UpdateUserStatus
         await invalidatePasswordResets(transaction, user.id, now);
         await invalidateInvitations(transaction, user.id, now);
       }
+      const active = await queueClientSnapshots(transaction, updated.organizationId, now);
       await transaction.insert(identityEvents).values({
         occurredAt: now,
         event: {
           type: status === 'deactivated' ? 'UserDeactivated' : 'UserUpdated',
-          data: userState(updated),
+          data: userState(updated, active),
         },
       });
       return userRecord(updated);

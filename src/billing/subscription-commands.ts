@@ -1,9 +1,10 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { Command, CommandBus, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, eq, inArray } from 'drizzle-orm';
 import { checkoutInvoice, checkoutStatus, preparePaymentAttempt } from '../checkout/checkout-store';
-import { SettlePaymentCommand } from '../checkout/payment-settlement';
+import { simulateInvoicePayment } from '../checkout/payment-settlement';
 import { TestPaymentAdapter, type PaymentOutcome } from '../checkout/test-payment-adapter';
+import { queueClientSnapshots } from '../clients/client-snapshots';
 import {
   invoices,
   paymentAttempts,
@@ -13,14 +14,12 @@ import {
 import { Database } from '../database/database';
 import { requireUserAccess } from '../users/user-management-access';
 import { billingRoles, requireBillingScope } from './billing-access';
-import { calendarDate } from './billing-calendar';
 import {
   canSettle,
-  findInvoice,
+  billingSuspension,
   lockBillingAccount,
-  priceInvoice,
+  openRenewalInvoice,
   readTerm,
-  saveInvoice,
   subscriptionNotPayable,
   subscriptionState,
 } from './billing-store';
@@ -67,21 +66,7 @@ export class PaySubscriptionHandler implements ICommandHandler<PaySubscriptionCo
       requireBillingScope(actor, subscription.organizationId);
       let invoice: Invoice | undefined;
       if ('renewalOn' in payment) {
-        invoice = await findInvoice(transaction, subscriptionId, payment.renewalOn);
-        if (!invoice) {
-          if (subscription.status !== 'active' || subscription.cancelAt) {
-            throw subscriptionNotPayable();
-          }
-          const term = await readTerm(transaction, subscriptionId);
-          if (!term || calendarDate(term.endsAt) !== payment.renewalOn) {
-            throw new ConflictException({
-              code: 'RENEWAL_DATE_CHANGED',
-              message: 'Refresh the subscription to get the next renewal date',
-            });
-          }
-          const price = await priceInvoice(transaction, account, 1);
-          invoice = await saveInvoice(transaction, subscriptionId, payment.renewalOn, 1, price);
-        }
+        invoice = await openRenewalInvoice(transaction, account, payment.renewalOn);
       } else {
         [invoice] = await transaction
           .select()
@@ -101,18 +86,8 @@ export class PaySubscriptionHandler implements ICommandHandler<PaySubscriptionCo
       return checkout.invoice!;
     });
 
-    if (!testOutcome || pending.paymentAttempt?.status !== 'pending') return pending;
-    const callback = await this.adapter.simulate(
-      {
-        invoiceId: pending.id,
-        reference: pending.paymentAttempt.id,
-        amountCents: pending.totalCents,
-        currency: pending.currency,
-      },
-      testOutcome,
-    );
-    const result = await this.commands.execute(new SettlePaymentCommand(callback));
-    return result.checkout.invoice!;
+    const result = await simulateInvoicePayment(this.commands, this.adapter, pending, testOutcome);
+    return result?.checkout.invoice ?? pending;
   }
 }
 
@@ -139,7 +114,8 @@ export class CancelSubscriptionHandler implements ICommandHandler<CancelSubscrip
       );
       requireBillingScope(actor, subscription.organizationId);
       const term = await readTerm(transaction, subscriptionId);
-      if (subscription.cancelAt) return subscriptionState(subscription, term);
+      const suspendedAt = await billingSuspension(transaction, subscription.organizationId);
+      if (subscription.cancelAt) return subscriptionState(subscription, term, suspendedAt);
       if (!term || subscription.status !== 'active') throw subscriptionNotPayable();
 
       const pending = await transaction
@@ -165,7 +141,8 @@ export class CancelSubscriptionHandler implements ICommandHandler<CancelSubscrip
         .update(subscriptions)
         .set({ cancelAt: term.endsAt })
         .where(eq(subscriptions.id, subscriptionId));
-      return subscriptionState({ ...subscription, cancelAt: term.endsAt }, term);
+      await queueClientSnapshots(transaction, subscription.organizationId);
+      return subscriptionState({ ...subscription, cancelAt: term.endsAt }, term, suspendedAt);
     });
   }
 }

@@ -30,3 +30,17 @@ export function termEnd(anchor: Date, startsAt: Date, months: number) {
 export function paidThrough(endsAt: Date) {
   return calendarDate(new Date(endsAt.getTime() - 1));
 }
+
+export const renewalWarningDays = 9;
+export const renewalGraceDays = 10;
+
+export function shiftBillingDays(date: Date, days: number) {
+  return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
+}
+
+export function renewalDeadlines(dueAt: Date) {
+  return {
+    warningAt: shiftBillingDays(dueAt, renewalWarningDays),
+    graceEndsAt: shiftBillingDays(dueAt, renewalGraceDays),
+  };
+}

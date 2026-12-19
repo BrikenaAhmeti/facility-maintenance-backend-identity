@@ -8,6 +8,7 @@ import {
   passwordResets,
   refreshTokens,
   users,
+  type Organization,
   type User,
   type UserState,
 } from '../database/identity-schema';
@@ -30,7 +31,13 @@ export async function lockUser(
   return user;
 }
 
-export function userState(user: Omit<User, 'passwordHash'>): UserState {
+export function isOrganizationActive(
+  organization: Pick<Organization, 'status' | 'billingSuspendedAt'>,
+) {
+  return organization.status === 'active' && !organization.billingSuspendedAt;
+}
+
+export function userState(user: Omit<User, 'passwordHash'>, organizationActive = true): UserState {
   return {
     userId: user.id,
     orgId: user.organizationId,
@@ -41,7 +48,7 @@ export function userState(user: Omit<User, 'passwordHash'>): UserState {
     skills: user.skills,
     unitIds: user.unitIds,
     language: user.language,
-    active: user.status === 'active',
+    active: user.status === 'active' && organizationActive,
   };
 }
 
@@ -90,6 +97,7 @@ export async function requireActiveOrganization(
   const lookup = transaction
     .select({
       status: organizations.status,
+      billingSuspendedAt: organizations.billingSuspendedAt,
       mode: organizations.maintenanceMode,
       grantExpiresAt: clientAccessGrants.expiresAt,
     })
@@ -97,7 +105,7 @@ export async function requireActiveOrganization(
     .leftJoin(clientAccessGrants, eq(clientAccessGrants.organizationId, organizations.id))
     .where(eq(organizations.id, organizationId));
   const [organization] = await (lock ? lookup.for('share', { of: organizations }) : lookup);
-  if (organization?.status !== 'active') {
+  if (!organization || !isOrganizationActive(organization)) {
     throw new ForbiddenException({
       code: 'AUTH_ORGANIZATION_SUSPENDED',
       message: 'Organization is suspended',

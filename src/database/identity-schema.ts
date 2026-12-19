@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import type { ClientAccessSnapshot, ClientPlanSnapshot } from '../clients/client-snapshot-types';
 import {
   check,
   foreignKey,
@@ -71,6 +72,7 @@ export const organizations = pgTable(
     type: organizationType('type').notNull(),
     maintenanceMode: maintenanceMode('maintenance_mode').notNull(),
     status: organizationStatus('status').default('active').notNull(),
+    billingSuspendedAt: dateTime('billing_suspended_at'),
     businessNumber: text('business_number'),
     buildingName: text('building_name'),
     unitCount: integer('unit_count'),
@@ -108,6 +110,13 @@ export const users = pgTable(
     ),
   ],
 );
+
+export const clientAccessRevisions = pgTable('client_access_revisions', {
+  organizationId: uuid('organization_id')
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: 'cascade' }),
+  revision: integer('revision').default(1).notNull(),
+});
 
 export const registrationRequests = pgTable(
   'registration_requests',
@@ -209,7 +218,7 @@ export type UserState = Pick<
 type RegistrationRecipient = Pick<RegistrationRequest, 'email' | 'language'>;
 type RegistrationReference = RegistrationRecipient & { registrationRequestId: string };
 
-export type ClientState = Omit<Organization, 'id' | 'createdAt'> & {
+export type ClientState = Omit<Organization, 'id' | 'createdAt' | 'billingSuspendedAt'> & {
   orgId: string;
   createdAt: string;
 };
@@ -222,9 +231,22 @@ type PaymentReference = {
   currency: 'EUR';
 };
 
+export type BillingNotice = {
+  orgId: string;
+  subscriptionId: string;
+  registrationRequestId: string;
+  invoiceId: string;
+  dueAt: string;
+  graceEndsAt: string;
+  payer: Pick<User, 'email' | 'language'>;
+  staff: Pick<User, 'email' | 'language'>[];
+};
+
 export type IdentityEvent =
   | { type: 'UserActivated' | 'UserUpdated' | 'UserDeactivated'; data: UserState }
   | { type: 'ClientUpdated' | 'ClientModeChanged'; data: ClientState }
+  | { type: 'ClientAccessSnapshot'; data: ClientAccessSnapshot }
+  | { type: 'ClientPlanSnapshot'; data: ClientPlanSnapshot }
   | {
       type: 'UserInvited';
       data: Pick<User, 'email' | 'language'> & { invitationId: string };
@@ -273,10 +295,30 @@ export type IdentityEvent =
     }
   | {
       type: 'SubscriptionRenewalFailed';
-      data: PaymentReference & {
+      data: BillingNotice & {
         organizationId: string;
+        paymentAttemptId: string | null;
+        amountCents: number;
+        currency: 'EUR';
+        reason: 'declined' | 'cancelled' | 'missed';
+      };
+    }
+  | {
+      type: 'SubscriptionRenewalWarning' | 'SubscriptionAccessSuspended';
+      data: BillingNotice;
+    }
+  | {
+      type: 'SubscriptionAccessRestored';
+      data: BillingNotice & { accessActive: boolean; manualHold: boolean; paidThrough: string };
+    }
+  | {
+      type: 'SubscriptionRecoveryRequested';
+      data: Pick<User, 'email' | 'language'> & {
+        orgId: string;
         subscriptionId: string;
-        reason: 'declined' | 'cancelled';
+        registrationRequestId: string;
+        linkId: string;
+        expiresAt: string;
       };
     }
   | {

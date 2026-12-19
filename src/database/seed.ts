@@ -3,11 +3,41 @@ import { loadEnvFile } from 'node:process';
 import { hashPassword } from '../auth/password-hash';
 import { Database } from './database';
 import { organizations, users } from './identity-schema';
+import { seedDemoTerms, type DemoClient } from './seed-demo-terms';
 import { seedPlanCatalog } from './seed-plan-catalog';
 
 const privateClientId = 'd3db4a5b-16ee-4a8f-a7d6-b15c4e061c60';
 const buildingClientId = '3077fb27-1bbb-4e11-a873-e4423931b76d';
 const businessClientId = 'be7cc861-7f1c-4c82-b943-92da1e73f7bb';
+
+const demoClients: DemoClient[] = [
+  {
+    orgId: privateClientId,
+    ownerEmail: 'admin@private.facility.test',
+    planCode: 'essential',
+    segmentCode: 'private',
+    site: { city: 'Tirana', address: 'Rruga e Kavajës 24', scope: 'home' },
+  },
+  {
+    orgId: buildingClientId,
+    ownerEmail: 'admin@building.facility.test',
+    planCode: 'comfort',
+    segmentCode: 'building_with_units',
+    site: {
+      city: 'Pristina',
+      address: 'Rruga Bill Klinton 12',
+      scope: 'building_with_units',
+      coveredUnitCount: 12,
+    },
+  },
+  {
+    orgId: businessClientId,
+    ownerEmail: 'admin@business.facility.test',
+    planCode: 'team',
+    segmentCode: 'business',
+    site: { city: 'Tirana', address: 'Rruga Sami Frashëri 16', scope: 'business', staffCount: 16 },
+  },
+];
 
 const seedOrganizations = [
   { id: privateClientId, name: 'Hoxha Household', type: 'private', maintenanceMode: 'managed' },
@@ -106,6 +136,7 @@ async function seed() {
       await transaction.insert(organizations).values(seedOrganizations).onConflictDoNothing();
       await transaction.insert(users).values(accounts).onConflictDoNothing();
       await seedPlanCatalog(transaction);
+      await seedDemoTerms(transaction, demoClients, new Date());
     });
   } finally {
     await database.onModuleDestroy();

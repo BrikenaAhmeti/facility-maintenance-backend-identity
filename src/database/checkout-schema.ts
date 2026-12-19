@@ -76,11 +76,14 @@ export const subscriptions = pgTable(
     organizationId: uuid('organization_id').references(() => organizations.id, {
       onDelete: 'restrict',
     }),
+    ownerId: uuid('owner_id').references(() => users.id, { onDelete: 'set null' }),
     planVersionId: uuid('plan_version_id')
       .notNull()
       .references(() => planVersions.id, { onDelete: 'restrict' }),
     billingPeriod: billingPeriod('billing_period').notNull(),
     status: subscriptionStatus('status').default('pending').notNull(),
+    anchorAt: timestamp('anchor_at', { withTimezone: true }),
+    demo: boolean('demo').default(false).notNull(),
     cancelAt: timestamp('cancel_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -91,6 +94,7 @@ export const subscriptions = pgTable(
       foreignColumns: [registrationQuotes.registrationRequestId],
     }).onDelete('restrict'),
     index('subscriptions_organization_idx').on(table.organizationId),
+    index('subscriptions_owner_idx').on(table.ownerId),
   ],
 );
 
@@ -199,6 +203,39 @@ export const subscriptionTerms = pgTable(
   },
   (table) => [check('subscription_terms_dates_check', sql`${table.endsAt} > ${table.startsAt}`)],
 );
+
+export const renewalReminderKind = pgEnum('renewal_reminder_kind', [
+  'missed',
+  'warning',
+  'suspended',
+  'restored',
+]);
+
+export const renewalReminders = pgTable(
+  'renewal_reminders',
+  {
+    subscriptionId: uuid('subscription_id')
+      .notNull()
+      .references(() => subscriptions.id, { onDelete: 'restrict' }),
+    dueAt: timestamp('due_at', { withTimezone: true }).notNull(),
+    kind: renewalReminderKind('kind').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.subscriptionId, table.dueAt, table.kind] })],
+);
+
+export const renewalRecoveryLinks = pgTable('renewal_recovery_links', {
+  subscriptionId: uuid('subscription_id')
+    .primaryKey()
+    .references(() => subscriptions.id, { onDelete: 'cascade' }),
+  id: uuid('id').notNull().unique(),
+  ownerId: uuid('owner_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  renewalOn: date('renewal_on').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
 
 export const cashRecordingPermissions = pgTable('cash_recording_permissions', {
   userId: uuid('user_id')

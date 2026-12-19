@@ -10,7 +10,7 @@ import {
   findCheckoutInvoice,
   preparePaymentAttempt,
 } from './checkout-store';
-import { SettlePaymentCommand } from './payment-settlement';
+import { simulateInvoicePayment } from './payment-settlement';
 import { TestPaymentAdapter, type PaymentOutcome } from './test-payment-adapter';
 
 export class StartCheckoutCommand extends Command<Awaited<ReturnType<typeof checkoutStatus>>> {
@@ -60,19 +60,12 @@ export class StartCheckoutHandler implements ICommandHandler<StartCheckoutComman
       );
     });
 
-    const invoice = checkout.invoice;
-    if (!testOutcome || invoice?.paymentAttempt?.status !== 'pending') return checkout;
-
-    const callback = await this.adapter.simulate(
-      {
-        invoiceId: invoice.id,
-        reference: invoice.paymentAttempt.id,
-        amountCents: invoice.totalCents,
-        currency: invoice.currency,
-      },
+    const result = await simulateInvoicePayment(
+      this.commands,
+      this.adapter,
+      checkout.invoice,
       testOutcome,
     );
-    const result = await this.commands.execute(new SettlePaymentCommand(callback));
-    return result.checkout;
+    return result?.checkout ?? checkout;
   }
 }

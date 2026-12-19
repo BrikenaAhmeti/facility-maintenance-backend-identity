@@ -61,10 +61,18 @@ export class AuthRateLimit {
   }
 
   async allowPasswordResetRequest(email: string, ip: string) {
-    const [allowedIp] = await this.window('forgot-password:ip', ip, 60_000, 'add', 10);
+    return this.allowEmailRequest('forgot-password', email, ip);
+  }
+
+  async allowRenewalRecoveryRequest(email: string, ip: string) {
+    return this.allowEmailRequest('renewal-recovery', email, ip);
+  }
+
+  private async allowEmailRequest(scope: string, email: string, ip: string) {
+    const [allowedIp] = await this.window(scope + ':ip', ip, 60_000, 'add', 10);
     if (!allowedIp) return false;
 
-    const [allowedEmail] = await this.window('forgot-password:email', email, 60_000, 'add', 1);
+    const [allowedEmail] = await this.window(scope + ':email', email, 60_000, 'add', 1);
     return allowedEmail === 1;
   }
 

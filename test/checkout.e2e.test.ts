@@ -9,9 +9,13 @@ import { setTimeout } from 'node:timers/promises';
 import { Pool } from 'pg';
 import { hashToken } from '../src/auth/account-store';
 import { AuthKeys } from '../src/auth/auth-keys';
+import { AuthSessions } from '../src/auth/auth-sessions';
 import { IdentityEvents } from '../src/auth/identity-events';
 import { hashPassword } from '../src/auth/password-hash';
 import type { InvoiceDetails } from '../src/billing/billing-queries';
+import { calendarDate, renewalDeadlines, shiftBillingDays } from '../src/billing/billing-calendar';
+import { RenewalSchedule } from '../src/billing/renewal-schedule';
+import { Database } from '../src/database/database';
 import type { checkoutStatus } from '../src/checkout/checkout-store';
 import { TestPaymentAdapter, type PaymentOutcome } from '../src/checkout/test-payment-adapter';
 import {
@@ -23,6 +27,7 @@ import {
   paymentResults,
   receipts,
   registrationQuotes,
+  renewalReminders,
   subscriptions,
   subscriptionTerms,
 } from '../src/database/checkout-schema';
@@ -31,12 +36,15 @@ import {
   emailVerifications,
   identityEvents,
   invitations,
+  organizations,
+  refreshTokens,
   registrationRequests,
   users,
 } from '../src/database/identity-schema';
 import { planVersions } from '../src/database/plan-catalog-schema';
 import { quotes, type Quote } from '../src/database/quote-schema';
 import { seedPlanCatalog } from '../src/database/seed-plan-catalog';
+import { IdentityReplay } from '../src/events-replay';
 import { createApp } from '../src/main';
 import { isRecord, type EventEnvelope, type NewEvent } from '../src/shared/event';
 import { EventPublisher } from '../src/shared/event-publisher';
@@ -469,7 +477,9 @@ test(
         while (Date.now() < deadline) {
           const event = published.find(
             ({ type: actual, data }) =>
-              actual === type && data.registrationRequestId === id && matches(data),
+              actual === type &&
+              (data.registrationRequestId === id || data.orgId === id) &&
+              matches(data),
           );
           if (event) return event;
           await setTimeout(25);
@@ -1113,6 +1123,327 @@ test(
           );
           assert.equal(terminated.status, 200);
           assert.equal(((await terminated.json()) as { status: string }).status, 'cancelled');
+        },
+      );
+
+      async function billedClient(email: string, dueAt: Date) {
+        const quote = await createQuote(email);
+        const id = await submit({ ...application(email), quoteId: quote.id });
+        const verified = await verifyCheckout(id, await codeFor(id));
+        const { invoice } = await checkoutResult(id, verified.checkoutCredential, 'success');
+        const invitation = await publishedEvent('RegistrationApproved', id);
+        const { organizationId, userId, token } = invitation.data;
+        assert.ok(typeof organizationId === 'string' && typeof userId === 'string');
+        const activated = await request('POST', '/auth/activate', {
+          token,
+          password: 'Billing-Access2026!',
+        });
+        assert.equal(activated.status, 204);
+        const startsAt = shiftBillingDays(dueAt, -30);
+        await database
+          .update(subscriptionTerms)
+          .set({ startsAt, endsAt: dueAt })
+          .where(eq(subscriptionTerms.invoiceId, invoice.id));
+        await database
+          .update(subscriptions)
+          .set({ anchorAt: startsAt })
+          .where(eq(subscriptions.id, invoice.subscriptionId));
+        return { id, organizationId, userId, subscriptionId: invoice.subscriptionId };
+      }
+
+      const schedule = app.get(RenewalSchedule);
+
+      await context.test(
+        'a payment during grace preserves the original renewal boundary',
+        async () => {
+          const dueAt = shiftBillingDays(new Date(), -3);
+          const client = await billedClient('in-grace@example.test', dueAt);
+          assert.equal(await schedule.run(dueAt), 1);
+          const failed = await publishedEvent(
+            'SubscriptionRenewalFailed',
+            client.id,
+            ({ reason }) => reason === 'missed',
+          );
+          assert.equal((failed.data.payer as { email: string }).email, 'in-grace@example.test');
+          assert.ok(
+            (failed.data.staff as { email: string }[]).some(
+              ({ email }) => email === 'reviewer@example.test',
+            ),
+          );
+
+          const renewed = await request(
+            'POST',
+            '/subscriptions/' + client.subscriptionId + '/renew',
+            {
+              renewalOn: calendarDate(dueAt),
+              testOutcome: 'success',
+            },
+            adminToken,
+          );
+          assert.equal(renewed.status, 200);
+          const invoice = (await renewed.json()) as NonNullable<Checkout['invoice']>;
+          const [term] = await database
+            .select()
+            .from(subscriptionTerms)
+            .where(eq(subscriptionTerms.invoiceId, invoice.id));
+          assert.equal(term.startsAt.toISOString(), dueAt.toISOString());
+          const restored = await publishedEvent('SubscriptionAccessRestored', client.id);
+          assert.equal(restored.data.accessActive, true);
+          assert.equal(restored.data.manualHold, false);
+          assert.deepEqual(restored.data.payer, failed.data.payer);
+          assert.deepEqual(restored.data.staff, failed.data.staff);
+        },
+      );
+
+      await context.test(
+        'day ten revokes sessions and owner-only recovery preserves a manual hold',
+        async () => {
+          const dueAt = shiftBillingDays(new Date(Date.now() - 3_600_000), -10);
+          const { warningAt, graceEndsAt } = renewalDeadlines(dueAt);
+          const client = await billedClient('recovery-owner@example.test', dueAt);
+          const replay = new IdentityReplay(app.get(Database));
+          const snapshots = async () => {
+            const events = [];
+            for await (const event of replay.events()) {
+              if (event.data.orgId === client.organizationId) events.push(event);
+            }
+            return events;
+          };
+          const [owner] = await database.select().from(users).where(eq(users.id, client.userId));
+          assert.ok(owner.passwordHash);
+          const [otherAdmin, inactive] = await database
+            .insert(users)
+            .values([
+              {
+                organizationId: client.organizationId,
+                email: 'non-owner@example.test',
+                fullName: 'Other Client Admin',
+                role: 'client_admin',
+                status: 'active',
+                passwordHash: owner.passwordHash,
+              },
+              {
+                organizationId: client.organizationId,
+                email: 'former-member@example.test',
+                fullName: 'Former Member',
+                role: 'client_user',
+                status: 'deactivated',
+              },
+            ])
+            .returning();
+          const auth = app.get(AuthSessions);
+          const ownerSession = await auth.issue(owner.id, owner.passwordHash, 'mobile');
+          const adminSession = await auth.issue(otherAdmin.id, owner.passwordHash, 'mobile');
+
+          await database.transaction(async (transaction) => {
+            await transaction.execute(
+              sql`select pg_advisory_xact_lock(hashtextextended('identity:renewal-schedule', 0))`,
+            );
+            assert.equal(await schedule.run(dueAt), 0);
+          });
+          const checked = await Promise.all([schedule.run(dueAt), schedule.run(dueAt)]);
+          assert.deepEqual(checked.sort(), [0, 1]);
+          assert.equal(await schedule.run(new Date(warningAt.getTime() - 1)), 0);
+          assert.equal(await schedule.run(warningAt), 1);
+          const warning = await publishedEvent('SubscriptionRenewalWarning', client.id);
+          assert.equal(warning.data.graceEndsAt, graceEndsAt.toISOString());
+          assert.equal(await schedule.run(new Date(graceEndsAt.getTime() - 1)), 0);
+          assert.equal(
+            (await request('GET', '/users/me', undefined, ownerSession.accessToken)).status,
+            200,
+          );
+          assert.equal(await schedule.run(graceEndsAt), 1);
+          assert.equal(await schedule.run(graceEndsAt), 0);
+
+          const suspended = await publishedEvent('SubscriptionAccessSuspended', client.id);
+          assert.equal(suspended.occurredAt, graceEndsAt.toISOString());
+          await checkError(
+            await request('GET', '/users/me', undefined, ownerSession.accessToken),
+            403,
+            'AUTH_ORGANIZATION_SUSPENDED',
+          );
+          await checkError(
+            await request('GET', '/users/me', undefined, adminSession.accessToken),
+            403,
+            'AUTH_ORGANIZATION_SUSPENDED',
+          );
+          for (const session of [ownerSession, adminSession]) {
+            const [record] = await database
+              .select()
+              .from(refreshTokens)
+              .where(eq(refreshTokens.tokenHash, hashToken(session.refreshToken)));
+            assert.equal(record.revokedAt?.toISOString(), graceEndsAt.toISOString());
+            assert.equal(
+              (
+                await request('POST', '/auth/refresh', {
+                  client: 'mobile',
+                  refreshToken: session.refreshToken,
+                })
+              ).status,
+              401,
+            );
+          }
+          const beforePayment = (await snapshots()).find(
+            (event) => event.type === 'ClientAccessSnapshot',
+          );
+          assert.ok(beforePayment?.type === 'ClientAccessSnapshot');
+          assert.equal(beforePayment.data.billingSuspendedAt, graceEndsAt.toISOString());
+          assert.equal(beforePayment.data.manualHold, false);
+          assert.ok(beforePayment.data.members.every(({ active }) => !active));
+
+          const hold = '/clients/' + client.organizationId + '/status';
+          assert.equal(
+            (await request('PATCH', hold, { status: 'suspended' }, adminToken)).status,
+            200,
+          );
+          assert.equal(
+            (await request('POST', '/subscription-recovery/request', { email: otherAdmin.email }))
+              .status,
+            204,
+          );
+          assert.equal(
+            (await request('POST', '/subscription-recovery/request', { email: owner.email }))
+              .status,
+            204,
+          );
+          const recovery = await publishedEvent('SubscriptionRecoveryRequested', client.id);
+          assert.equal(recovery.data.email, owner.email);
+          assert.equal(typeof recovery.data.token, 'string');
+          assert.equal(
+            published.some(
+              ({ type, data }) =>
+                type === 'SubscriptionRecoveryRequested' && data.email === otherAdmin.email,
+            ),
+            false,
+          );
+          const recoveryPath = '/subscription-recovery/' + client.subscriptionId;
+          await checkError(
+            await request(
+              'POST',
+              recoveryPath + '/checkout',
+              { testOutcome: 'success' },
+              'x'.repeat(43),
+            ),
+            401,
+            'RENEWAL_RECOVERY_INVALID',
+          );
+          const token = String(recovery.data.token);
+          const ready = await request('GET', recoveryPath, undefined, token);
+          assert.equal(ready.status, 200);
+          assert.equal(
+            ((await ready.json()) as { renewalOn: string }).renewalOn,
+            calendarDate(dueAt),
+          );
+
+          const settlementStarted = Date.now();
+          const payment = await request(
+            'POST',
+            recoveryPath + '/checkout',
+            { testOutcome: 'success' },
+            token,
+          );
+          assert.equal(payment.status, 200);
+          const { invoice } = (await payment.json()) as {
+            invoice: NonNullable<Checkout['invoice']>;
+          };
+          assert.equal(invoice.status, 'paid');
+          const [term] = await database
+            .select()
+            .from(subscriptionTerms)
+            .where(eq(subscriptionTerms.invoiceId, invoice.id));
+          assert.ok(term.startsAt.getTime() >= settlementStarted);
+          const [subscription] = await database
+            .select()
+            .from(subscriptions)
+            .where(eq(subscriptions.id, client.subscriptionId));
+          assert.equal(subscription.anchorAt?.toISOString(), term.startsAt.toISOString());
+          const restored = await publishedEvent('SubscriptionAccessRestored', client.id);
+          assert.equal(restored.data.accessActive, false);
+          assert.equal(restored.data.manualHold, true);
+          assert.equal((restored.data.payer as { email: string }).email, owner.email);
+          assert.ok(
+            (restored.data.staff as { email: string }[]).some(
+              ({ email }) => email === 'reviewer@example.test',
+            ),
+          );
+
+          const [organization] = await database
+            .select()
+            .from(organizations)
+            .where(eq(organizations.id, client.organizationId));
+          assert.equal(organization.status, 'suspended');
+          assert.equal(organization.billingSuspendedAt, null);
+          const [unchanged] = await database.select().from(users).where(eq(users.id, inactive.id));
+          assert.equal(unchanged.status, 'deactivated');
+          await checkError(
+            await request('GET', '/users/me', undefined, ownerSession.accessToken),
+            403,
+            'AUTH_ORGANIZATION_SUSPENDED',
+          );
+          const reminders = await database
+            .select()
+            .from(renewalReminders)
+            .where(eq(renewalReminders.subscriptionId, client.subscriptionId));
+          assert.deepEqual(reminders.map(({ kind }) => kind).sort(), [
+            'missed',
+            'restored',
+            'suspended',
+            'warning',
+          ]);
+          const repeated = await request(
+            'POST',
+            recoveryPath + '/checkout',
+            { testOutcome: 'success' },
+            token,
+          );
+          assert.equal(repeated.status, 200);
+          assert.equal(
+            ((await repeated.json()) as { invoice: { id: string } }).invoice.id,
+            invoice.id,
+          );
+
+          const events = await snapshots();
+          assert.deepEqual(await snapshots(), events);
+          const access = events.find((event) => event.type === 'ClientAccessSnapshot');
+          const plan = events.find((event) => event.type === 'ClientPlanSnapshot');
+          assert.equal(access?.version, 1);
+          assert.equal(plan?.version, 1);
+          assert.ok(access?.type === 'ClientAccessSnapshot' && plan?.type === 'ClientPlanSnapshot');
+          assert.equal(access.data.billingSuspendedAt, null);
+          assert.equal(access.data.manualHold, true);
+          assert.ok(access.data.members.every(({ active }) => !active));
+          assert.equal(plan.data.membershipRevision, access.data.membershipRevision);
+          assert.equal(plan.data.mode, 'managed');
+          assert.equal(plan.data.sites[0].scope, 'business');
+          assert.equal(plan.data.addOns[0].code, 'urgent');
+          assert.ok(plan.data.categories.some(({ categoryCode }) => categoryCode === 'plumbing'));
+          assert.equal(plan.data.limits?.maxNodesPerSite, 500);
+          assert.equal(plan.data.hours.length, 7);
+          assert.equal(plan.data.startsAt, term.startsAt.toISOString());
+          assert.equal(plan.data.endsAt, term.endsAt.toISOString());
+          const liveAccess = await publishedEvent(
+            'ClientAccessSnapshot',
+            client.organizationId,
+            ({ membershipRevision }) => membershipRevision === access.data.membershipRevision,
+          );
+          const livePlan = await publishedEvent(
+            'ClientPlanSnapshot',
+            client.organizationId,
+            ({ membershipRevision }) => membershipRevision === plan.data.membershipRevision,
+          );
+          assert.deepEqual(liveAccess.data, access.data);
+          assert.deepEqual(livePlan.data, plan.data);
+          assert.ok(events.every(({ type }) => !type.startsWith('Subscription')));
+          await request('PATCH', hold, { status: 'active' }, adminToken);
+          const afterHold = await snapshots();
+          const active = afterHold.find((event) => event.type === 'ClientAccessSnapshot');
+          assert.ok(active?.type === 'ClientAccessSnapshot');
+          assert.equal(
+            active.data.members.find(({ userId }) => userId === inactive.id)?.active,
+            false,
+          );
+          assert.equal(active.data.members.find(({ userId }) => userId === owner.id)?.active, true);
+          assert.ok(active.data.membershipRevision > access.data.membershipRevision);
         },
       );
     } finally {

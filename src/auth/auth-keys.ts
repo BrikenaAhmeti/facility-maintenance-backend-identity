@@ -66,4 +66,10 @@ export class AuthKeys {
       .update('invite:' + id)
       .digest('base64url');
   }
+
+  renewalRecoveryToken(id: string) {
+    return createHmac('sha256', this.registrationKey)
+      .update('renewal-recovery:' + id)
+      .digest('base64url');
+  }
 }

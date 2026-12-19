@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { emailInUse, type AccountTransaction } from '../auth/account-store';
+import { emailInUse, isOrganizationActive, type AccountTransaction } from '../auth/account-store';
 import type { InvitationRecipientDto } from '../auth/auth-dto';
 import type { AuthKeys } from '../auth/auth-keys';
 import { createInvitation } from '../auth/invitation-store';
@@ -34,8 +34,22 @@ export function validateClientDetails({
   }
 }
 
-export function clientState({ id, createdAt, ...details }: Organization): ClientState {
-  return { ...details, orgId: id, createdAt: createdAt.toISOString() };
+export function clientRecord(client: Organization) {
+  return {
+    ...client,
+    status: isOrganizationActive(client) ? ('active' as const) : ('suspended' as const),
+    manualHold: client.status === 'suspended',
+  };
+}
+
+export function clientState(client: Organization): ClientState {
+  const { id, createdAt, billingSuspendedAt, ...details } = client;
+  return {
+    ...details,
+    status: billingSuspendedAt ? 'suspended' : client.status,
+    orgId: id,
+    createdAt: createdAt.toISOString(),
+  };
 }
 
 export function queueClientState(

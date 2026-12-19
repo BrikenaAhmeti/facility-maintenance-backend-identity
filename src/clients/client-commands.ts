@@ -30,8 +30,10 @@ import {
 } from '../registration/registration-quote';
 import { requireUserAccess } from '../users/user-management-access';
 import type { CreateClientDto, UpdateClientDto } from './client-dto';
+import { queueClientSnapshots, queueMemberAccess } from './client-snapshots';
 import {
   clientManagers,
+  clientRecord,
   createClient,
   queueClientState,
   validateClientDetails,
@@ -127,6 +129,7 @@ export class CreateClientHandler implements ICommandHandler<CreateClientCommand>
         })
         .returning();
       await queueUserInvitation(transaction, admin, invitationId, now);
+      await queueClientSnapshots(transaction, client.id, now);
       return { ...client, admin: userRecord(admin), accessGrant };
     });
   }
@@ -179,7 +182,7 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
       const changed = (Object.keys(fields) as (keyof typeof fields)[]).some(
         (key) => fields[key] !== client[key],
       );
-      if (!changed) return client;
+      if (!changed) return clientRecord(client);
       if (
         type !== client.type ||
         businessNumber !== client.businessNumber ||
@@ -199,7 +202,9 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
         updated,
         maintenanceMode !== client.maintenanceMode ? 'ClientModeChanged' : 'ClientUpdated',
       );
-      return updated;
+      if (status !== client.status) await queueMemberAccess(transaction, updated, new Date());
+      await queueClientSnapshots(transaction, id);
+      return clientRecord(updated);
     });
   }
 }

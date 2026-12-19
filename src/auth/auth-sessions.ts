@@ -2,7 +2,13 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { and, eq, isNull } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Database } from '../database/database';
-import { refreshTokens, users, type AuthClient, type User } from '../database/identity-schema';
+import {
+  organizations,
+  refreshTokens,
+  users,
+  type AuthClient,
+  type User,
+} from '../database/identity-schema';
 import { AccessTokenSigner } from './access-token';
 import {
   hashToken,
@@ -53,6 +59,13 @@ export class AuthSessions {
     return this.database.client.transaction(async (transaction) => {
       const user = await lockUser(transaction, eq(users.id, presented.userId));
       if (!user) return;
+      if (user.organizationId) {
+        await transaction
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, user.organizationId))
+          .for('share');
+      }
 
       const [token] = await transaction
         .select()

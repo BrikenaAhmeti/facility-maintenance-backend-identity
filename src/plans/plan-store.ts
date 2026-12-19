@@ -115,7 +115,11 @@ function versionTerms<T extends { planVersionId: string }>(rows: T[], id: string
   return rows.flatMap(({ planVersionId, ...fields }) => (planVersionId === id ? [fields] : []));
 }
 
-export async function readPlans(transaction: CatalogTransaction, filter?: SQL, segment?: string) {
+export async function readPlans(
+  transaction: Pick<CatalogTransaction, 'select'>,
+  filter?: SQL,
+  segment?: string,
+) {
   const versions = await transaction
     .select()
     .from(planVersions)
@@ -174,7 +178,7 @@ export async function readPlans(transaction: CatalogTransaction, filter?: SQL, s
 
 export type PlanRecord = Awaited<ReturnType<typeof readPlans>>[number];
 
-export async function readPlan(transaction: CatalogTransaction, id: string) {
+export async function readPlan(transaction: Pick<CatalogTransaction, 'select'>, id: string) {
   const [plan] = await readPlans(transaction, eq(planVersions.id, id));
   if (!plan) throw new NotFoundException('Plan version not found');
   return plan;

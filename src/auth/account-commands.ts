@@ -3,6 +3,7 @@ import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Database } from '../database/database';
+import { queueClientSnapshots } from '../clients/client-snapshots';
 import {
   identityEvents,
   invitations,
@@ -93,6 +94,7 @@ export class ActivateHandler implements ICommandHandler<ActivateCommand> {
         occurredAt: new Date(),
         event: { type: 'UserActivated', data: userState(activated) },
       });
+      await queueClientSnapshots(transaction, activated.organizationId, now);
     });
   }
 }

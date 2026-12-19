@@ -5,6 +5,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { and, eq, gt, isNull } from 'drizzle-orm';
+import { renewalRecoveryLinks } from '../database/checkout-schema';
 import { Database } from '../database/database';
 import {
   emailVerifications,
@@ -119,6 +120,24 @@ export class IdentityEvents implements OnApplicationBootstrap, OnModuleDestroy {
         }
         return;
       }
+      case 'SubscriptionRecoveryRequested': {
+        const { linkId, ...data } = event.data;
+        const token = this.keys.renewalRecoveryToken(linkId);
+        const [link] = await transaction
+          .select({ id: renewalRecoveryLinks.id })
+          .from(renewalRecoveryLinks)
+          .where(
+            and(
+              eq(renewalRecoveryLinks.id, linkId),
+              eq(renewalRecoveryLinks.tokenHash, hashToken(token)),
+              gt(renewalRecoveryLinks.expiresAt, new Date()),
+            ),
+          );
+        if (link) return { type: event.type, version: 1, data: { ...data, token } };
+        return;
+      }
+      case 'SubscriptionRenewalFailed':
+        return { ...event, version: 2 };
       default:
         return { ...event, version: 1 };
     }

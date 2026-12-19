@@ -240,19 +240,26 @@ test(
       const published: EventEnvelope[] = [];
       account.after(async () => {
         await database.client.delete(users).where(eq(users.id, invitedId));
-        await database.client
-          .delete(identityEvents)
-          .where(sql`${identityEvents.event}->'data'->>'userId' = ${invitedId}`);
+        await database.client.delete(identityEvents)
+          .where(sql`${identityEvents.event}->'data'->>'userId' = ${invitedId}
+            or ${identityEvents.event}->'data'->>'orgId' = ${organizationId}`);
         await redis.del(redisKey('email', invitedEmail));
       });
 
       const publisher = app.get(EventPublisher);
       const publish = publisher.publish.bind(publisher);
       account.mock.method(publisher, 'publish', async (event: NewEvent) => {
-        if (!isRecord(event.data) || event.data.userId !== invitedId) return publish(event);
+        if (
+          !isRecord(event.data) ||
+          (event.data.userId !== invitedId && event.data.orgId !== organizationId)
+        ) {
+          return publish(event);
+        }
 
-        attempts.push(event);
-        if (attempts.length === 1) throw new Error('Broker unavailable');
+        if (event.data.userId === invitedId) {
+          attempts.push(event);
+          if (attempts.length === 1) throw new Error('Broker unavailable');
+        }
         assert.ok(event.eventId);
         assert.ok(event.occurredAt);
         const envelope = {
@@ -440,7 +447,11 @@ test(
       try {
         await client.delete(identityEvents).where(
           sql`${identityEvents.event}->'data'->>'email' like ${matchingEmail}
-              or ${identityEvents.event}->'data'->>'name' like ${matchingName}`,
+              or ${identityEvents.event}->'data'->>'name' like ${matchingName}
+              or ${identityEvents.event}->'data'->>'orgId' in (
+                select ${organizations.id}::text from ${organizations}
+                where ${organizations.name} like ${matchingName}
+              )`,
         );
         await client
           .delete(registrationRequests)
@@ -464,8 +475,16 @@ test(
     const publisher = app.get(EventPublisher);
     const publish = publisher.publish.bind(publisher);
     context.mock.method(publisher, 'publish', async (event: NewEvent) => {
+      if (!isRecord(event.data)) return publish(event);
+      const { orgId } = event.data;
+      const organization =
+        typeof orgId === 'string' &&
+        (await client.query.organizations.findFirst({
+          columns: { id: true },
+          where: sql`${organizations.id} = ${orgId} and ${organizations.name} like ${matchingName}`,
+        }));
       if (
-        !isRecord(event.data) ||
+        !organization &&
         ![event.data.email, event.data.name].some(
           (value) => typeof value === 'string' && value.includes(prefix),
         )
@@ -928,9 +947,9 @@ test(
     const email = (name: string) => prefix + '-' + name + '@example.test';
     context.after(async () => {
       try {
-        await client
-          .delete(identityEvents)
-          .where(sql`${identityEvents.event}->'data'->>'email' like ${prefix + '%'}`);
+        await client.delete(identityEvents)
+          .where(sql`${identityEvents.event}->'data'->>'email' like ${prefix + '%'}
+            or ${identityEvents.event}->'data'->>'orgId' in (${selfId}, ${managedId})`);
         await client.delete(users).where(sql`${users.email} like ${prefix + '%'}`);
         await client
           .delete(organizations)
@@ -944,10 +963,12 @@ test(
     const publisher = app.get(EventPublisher);
     const publish = publisher.publish.bind(publisher);
     context.mock.method(publisher, 'publish', async (event: NewEvent) => {
+      if (!isRecord(event.data)) return publish(event);
+      const { email, orgId } = event.data;
       if (
-        !isRecord(event.data) ||
-        typeof event.data.email !== 'string' ||
-        !event.data.email.startsWith(prefix)
+        orgId !== selfId &&
+        orgId !== managedId &&
+        (typeof email !== 'string' || !email.startsWith(prefix))
       ) {
         return publish(event);
       }

@@ -5,7 +5,7 @@ import { Database } from '../database/database';
 import { organizations, type Organization } from '../database/identity-schema';
 import { pageResult, searchPattern, type Page, type SearchPaginationDto } from '../pagination';
 import { requireUserAccess } from '../users/user-management-access';
-import { clientManagers } from './client-store';
+import { clientManagers, clientRecord } from './client-store';
 
 export class ListClientsQuery extends Query<Page<Organization>> {
   constructor(
@@ -43,7 +43,7 @@ export class ListClientsHandler implements IQueryHandler<ListClientsQuery> {
           .orderBy(desc(organizations.createdAt), desc(organizations.id))
           .limit(filters.pageSize)
           .offset((filters.page - 1) * filters.pageSize);
-        return pageResult(data, total, filters);
+        return pageResult(data.map(clientRecord), total, filters);
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
@@ -70,7 +70,7 @@ export class GetClientHandler implements IQueryHandler<GetClientQuery> {
         where: eq(organizations.id, id),
       });
       if (!client) throw new NotFoundException('Client not found');
-      return client;
+      return clientRecord(client);
     });
   }
 }

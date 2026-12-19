@@ -23,6 +23,12 @@ import {
   RecordCashHandler,
   SetCashPermissionHandler,
 } from './billing/cash-recording';
+import { RenewalRecoveryController } from './billing/renewal-recovery-controller';
+import {
+  RenewalRecoveryCheckoutHandler,
+  RequestRenewalRecoveryHandler,
+} from './billing/renewal-recovery';
+import { RenewalSchedule } from './billing/renewal-schedule';
 import { CancelSubscriptionHandler, PaySubscriptionHandler } from './billing/subscription-commands';
 import { StartCheckoutHandler } from './checkout/checkout-commands';
 import { CheckoutController } from './checkout/checkout-controller';
@@ -83,6 +89,7 @@ import { ListUsersHandler } from './users/user-management-queries';
     CheckoutController,
     SubscriptionController,
     InvoiceController,
+    RenewalRecoveryController,
   ],
   providers: [
     Database,
@@ -136,6 +143,9 @@ import { ListUsersHandler } from './users/user-management-queries';
     PreviewCashHandler,
     RecordCashHandler,
     CorrectCashHandler,
+    RenewalSchedule,
+    RequestRenewalRecoveryHandler,
+    RenewalRecoveryCheckoutHandler,
   ],
 })
 export class AppModule {}
