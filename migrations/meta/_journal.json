@@ -50,6 +50,13 @@
       "when": 1797697616388,
       "tag": "0006_plan-lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797710825017,
+      "tag": "0007_quotes",
+      "breakpoints": true
     }
   ]
 }

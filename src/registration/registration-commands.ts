@@ -18,6 +18,7 @@ import {
   users,
   type RegistrationRequest,
 } from '../database/identity-schema';
+import { siteAddressKey } from '../site-address';
 import type { SubmitRegistrationDto } from './registration-dto';
 
 const verificationLifetimeMs = 15 * 60_000;
@@ -30,16 +31,12 @@ type VerificationReceipt = {
   expiresAt: Date;
 };
 
-function normalizeAddressPart(value: string) {
-  return value.trim().replace(/\s+/g, ' ').normalize().toLowerCase();
-}
-
 function registrationSites(sites: SubmitRegistrationDto['sites']): RegistrationRequest['sites'] {
   if (!sites) return null;
 
   const addresses = new Set<string>();
   return sites.map(({ name, city, address, scope }) => {
-    const key = JSON.stringify([normalizeAddressPart(city), normalizeAddressPart(address)]);
+    const key = siteAddressKey({ city, address });
     if (addresses.has(key)) {
       throw new BadRequestException({
         code: 'REGISTRATION_DUPLICATE_ADDRESS',

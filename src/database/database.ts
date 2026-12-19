@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { readDatabaseUrl } from './database-url';
 import * as identitySchema from './identity-schema';
 import * as planCatalogSchema from './plan-catalog-schema';
+import * as quoteSchema from './quote-schema';
 
 @Injectable()
 export class Database implements OnModuleDestroy {
@@ -12,7 +13,9 @@ export class Database implements OnModuleDestroy {
     connectionString: readDatabaseUrl(),
     connectionTimeoutMillis: 2_000,
   });
-  readonly client = drizzle(this.pool, { schema: { ...identitySchema, ...planCatalogSchema } });
+  readonly client = drizzle(this.pool, {
+    schema: { ...identitySchema, ...planCatalogSchema, ...quoteSchema },
+  });
 
   constructor() {
     this.pool.on('error', (error: Error) => this.logger.error(error));

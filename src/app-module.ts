@@ -21,6 +21,8 @@ import { CatalogController } from './plans/catalog-controller';
 import { ChangePlanHandler } from './plans/plan-commands';
 import { PlanController } from './plans/plan-controller';
 import { ListPlansHandler, ListPlanVersionsHandler } from './plans/plan-queries';
+import { CreateQuoteHandler } from './quotes/quote-command';
+import { QuoteController } from './quotes/quote-controller';
 import {
   ResendVerificationHandler,
   SubmitRegistrationHandler,
@@ -59,6 +61,7 @@ import { ListUsersHandler } from './users/user-management-queries';
     ClientController,
     CatalogController,
     PlanController,
+    QuoteController,
   ],
   providers: [
     Database,
@@ -97,6 +100,7 @@ import { ListUsersHandler } from './users/user-management-queries';
     ChangePlanHandler,
     ListPlansHandler,
     ListPlanVersionsHandler,
+    CreateQuoteHandler,
   ],
 })
 export class AppModule {}
