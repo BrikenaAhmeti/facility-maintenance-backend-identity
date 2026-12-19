@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Query, QueryHandler, type IQueryHandler } from '@nestjs/cqrs';
-import { count, desc, eq } from 'drizzle-orm';
+import { count, desc, eq, ne } from 'drizzle-orm';
 import { Database } from '../database/database';
 import { registrationRequests, type RegistrationRequest } from '../database/identity-schema';
 import { pageResult, type Page } from '../pagination';
@@ -17,7 +17,10 @@ export class ListRegistrationsHandler implements IQueryHandler<ListRegistrations
   constructor(private readonly database: Database) {}
 
   execute({ filters: { status, page, pageSize } }: ListRegistrationsQuery) {
-    const filter = status === undefined ? undefined : eq(registrationRequests.status, status);
+    const filter =
+      status === undefined
+        ? ne(registrationRequests.status, 'awaiting_payment')
+        : eq(registrationRequests.status, status);
     return this.database.client.transaction(
       async (transaction) => {
         const [{ total }] = await transaction

@@ -7,6 +7,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Max,
   MaxLength,
@@ -14,6 +15,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import { billingPeriod } from '../database/checkout-schema';
 import {
   maintenanceMode,
   organizationType,
@@ -83,6 +85,14 @@ export class SubmitRegistrationDto {
   @ValidateNested({ each: true })
   @Type(() => RegistrationSiteDto)
   sites?: RegistrationSiteDto[] | null;
+
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsUUID()
+  quoteId?: string;
+
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsIn(billingPeriod.enumValues)
+  billingPeriod?: (typeof billingPeriod.enumValues)[number];
 
   @IsOptional()
   @IsIn(userLanguage.enumValues)

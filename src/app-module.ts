@@ -11,6 +11,9 @@ import { AuthKeys } from './auth/auth-keys';
 import { AuthRateLimit, LoginIpGuard } from './auth/auth-rate-limit';
 import { AuthSessions } from './auth/auth-sessions';
 import { IdentityEvents } from './auth/identity-events';
+import { StartCheckoutHandler } from './checkout/checkout-commands';
+import { CheckoutController } from './checkout/checkout-controller';
+import { GetCheckoutHandler } from './checkout/checkout-queries';
 import { CreateClientHandler, UpdateClientHandler } from './clients/client-commands';
 import { ClientController } from './clients/client-controller';
 import { GetClientHandler, ListClientsHandler } from './clients/client-queries';
@@ -62,6 +65,7 @@ import { ListUsersHandler } from './users/user-management-queries';
     CatalogController,
     PlanController,
     QuoteController,
+    CheckoutController,
   ],
   providers: [
     Database,
@@ -101,6 +105,8 @@ import { ListUsersHandler } from './users/user-management-queries';
     ListPlansHandler,
     ListPlanVersionsHandler,
     CreateQuoteHandler,
+    StartCheckoutHandler,
+    GetCheckoutHandler,
   ],
 })
 export class AppModule {}

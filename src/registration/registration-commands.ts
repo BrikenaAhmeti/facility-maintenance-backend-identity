@@ -10,6 +10,11 @@ import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { emailInUse, type AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
+import {
+  hasActiveCheckoutCredential,
+  issueCheckoutCredential,
+} from '../checkout/checkout-credential';
+import { registrationQuotes } from '../database/checkout-schema';
 import { Database } from '../database/database';
 import {
   emailVerifications,
@@ -20,6 +25,7 @@ import {
 } from '../database/identity-schema';
 import { siteAddressKey } from '../site-address';
 import type { SubmitRegistrationDto } from './registration-dto';
+import { acceptQuote, supportsCheckout } from './registration-quote';
 
 const verificationLifetimeMs = 15 * 60_000;
 const resendDelayMs = 60_000;
@@ -27,7 +33,7 @@ const attemptLimit = 5;
 
 type VerificationReceipt = {
   id: string;
-  status: 'pending_verification';
+  status: 'pending_verification' | 'awaiting_payment';
   expiresAt: Date;
 };
 
@@ -108,7 +114,11 @@ async function issueVerification(
       },
     },
   });
-  return { id: request.id, status: 'pending_verification', expiresAt };
+  return {
+    id: request.id,
+    status: request.status === 'awaiting_payment' ? request.status : 'pending_verification',
+    expiresAt,
+  };
 }
 
 export class SubmitRegistrationCommand extends Command<VerificationReceipt> {
@@ -129,6 +139,12 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
 
   execute({ input, language }: SubmitRegistrationCommand) {
     const sites = registrationSites(input.sites);
+    if (!input.quoteId && input.billingPeriod) {
+      throw new BadRequestException({
+        code: 'QUOTE_REQUIRED',
+        message: 'A quote is required to choose a billing period',
+      });
+    }
     return this.database.client.transaction(async (transaction) => {
       const { email, fullName, organizationType } = input;
       await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
@@ -143,13 +159,20 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
         columns: { id: true },
         where: and(
           sql`lower(${registrationRequests.email}) = ${email}`,
-          inArray(registrationRequests.status, ['pending_verification', 'pending']),
+          inArray(registrationRequests.status, [
+            'pending_verification',
+            'pending',
+            'awaiting_payment',
+          ]),
         ),
       });
       if (existingRequest) throw emailInUse();
 
       const building = organizationType === 'building';
       const now = new Date();
+      const quote = input.quoteId
+        ? await acceptQuote(transaction, input.quoteId, email, sites, now)
+        : undefined;
       const [request] = await transaction
         .insert(registrationRequests)
         .values({
@@ -162,18 +185,38 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
           buildingName: building ? input.buildingName : null,
           unitCount: building ? input.unitCount : null,
           phone: input.phone,
-          maintenanceMode: input.maintenanceMode ?? 'managed',
+          maintenanceMode: input.maintenanceMode ?? quote?.snapshot.maintenanceMode ?? 'managed',
           language,
           status: 'pending_verification',
           createdAt: now,
         })
         .returning();
+      if (quote) {
+        const [accepted] = await transaction
+          .insert(registrationQuotes)
+          .values({
+            registrationRequestId: request.id,
+            quoteId: quote.id,
+            billingPeriod: input.billingPeriod ?? 'monthly',
+          })
+          .onConflictDoNothing({ target: registrationQuotes.quoteId })
+          .returning({ quoteId: registrationQuotes.quoteId });
+        if (!accepted) {
+          throw new ConflictException({
+            code: 'QUOTE_ALREADY_USED',
+            message: 'This quote is already linked to a registration',
+          });
+        }
+      }
       return issueVerification(transaction, this.keys, request, now);
     });
   }
 }
 
-export class VerifyRegistrationCommand extends Command<{ id: string; status: 'pending' }> {
+type VerifiedRegistration =
+  { id: string; status: 'pending' } | Awaited<ReturnType<typeof issueCheckoutCredential>>;
+
+export class VerifyRegistrationCommand extends Command<VerifiedRegistration> {
   constructor(
     readonly id: string,
     readonly code: string,
@@ -192,19 +235,20 @@ export class VerifyRegistrationHandler implements ICommandHandler<VerifyRegistra
   async execute({ id, code }: VerifyRegistrationCommand) {
     const verified = await this.database.client.transaction(async (transaction) => {
       const request = await lockRegistration(transaction, id);
-      if (request?.status !== 'pending_verification') return false;
-
+      const renewing = request?.status === 'awaiting_payment';
+      if (!request || (request.status !== 'pending_verification' && !renewing)) return;
       const verification = await latestVerification(transaction, id);
-      if (!verification || verification.usedAt) return false;
+      if (!verification || verification.usedAt) return;
 
       const now = new Date();
+      if (renewing && (await hasActiveCheckoutCredential(transaction, id, now))) return;
       if (verification.expiresAt <= now) {
         throw new BadRequestException({
           code: 'VERIFICATION_CODE_EXPIRED',
           message: 'Verification code has expired',
         });
       }
-      if (verification.attempts >= attemptLimit) return false;
+      if (verification.attempts >= attemptLimit) return;
 
       const received = Buffer.from(this.keys.hashVerificationCode(verification.id, code));
       const expected = Buffer.from(verification.tokenHash);
@@ -213,16 +257,19 @@ export class VerifyRegistrationHandler implements ICommandHandler<VerifyRegistra
           .update(emailVerifications)
           .set({ attempts: verification.attempts + 1 })
           .where(eq(emailVerifications.id, verification.id));
-        return false;
+        return;
       }
 
       await transaction
         .update(emailVerifications)
         .set({ usedAt: now })
         .where(eq(emailVerifications.id, verification.id));
+      if (renewing) return issueCheckoutCredential(transaction, id, now);
+
+      const payable = await supportsCheckout(transaction, request);
       await transaction
         .update(registrationRequests)
-        .set({ status: 'pending' })
+        .set({ status: payable ? 'awaiting_payment' : 'pending' })
         .where(eq(registrationRequests.id, id));
       await transaction.insert(identityEvents).values({
         occurredAt: now,
@@ -236,7 +283,8 @@ export class VerifyRegistrationHandler implements ICommandHandler<VerifyRegistra
           },
         },
       });
-      return true;
+      if (payable) return issueCheckoutCredential(transaction, id, now);
+      return { id, status: 'pending' as const };
     });
 
     if (!verified) {
@@ -245,7 +293,7 @@ export class VerifyRegistrationHandler implements ICommandHandler<VerifyRegistra
         message: 'Verification code is invalid',
       });
     }
-    return { id, status: 'pending' as const };
+    return verified;
   }
 }
 
@@ -266,7 +314,8 @@ export class ResendVerificationHandler implements ICommandHandler<ResendVerifica
     return this.database.client.transaction(async (transaction) => {
       const request = await lockRegistration(transaction, id);
       if (!request) throw new NotFoundException('Registration request not found');
-      if (request.status !== 'pending_verification') {
+      const renewing = request.status === 'awaiting_payment';
+      if (request.status !== 'pending_verification' && !renewing) {
         throw new ConflictException({
           code: 'REGISTRATION_NOT_PENDING_VERIFICATION',
           message: 'Registration is not awaiting verification',
@@ -275,6 +324,12 @@ export class ResendVerificationHandler implements ICommandHandler<ResendVerifica
 
       const verification = await latestVerification(transaction, id);
       const now = new Date();
+      if (renewing && (await hasActiveCheckoutCredential(transaction, id, now))) {
+        throw new ConflictException({
+          code: 'CHECKOUT_CREDENTIAL_ACTIVE',
+          message: 'The checkout credential has not expired',
+        });
+      }
       if (verification) {
         const retryAfter = Math.ceil(
           (verification.createdAt.getTime() + resendDelayMs - now.getTime()) / 1_000,

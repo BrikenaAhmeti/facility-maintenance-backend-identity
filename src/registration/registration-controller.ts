@@ -57,6 +57,7 @@ export class RegistrationController {
   @Public()
   @Post(':id/verify')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
   verify(@Param('id', ParseUUIDPipe) id: string, @Body() { code }: VerifyRegistrationDto) {
     return this.commands.execute(new VerifyRegistrationCommand(id, code));
   }
@@ -64,6 +65,7 @@ export class RegistrationController {
   @Public()
   @Post(':id/resend-code')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
   resend(@Param('id', ParseUUIDPipe) id: string) {
     return this.commands.execute(new ResendVerificationCommand(id));
   }

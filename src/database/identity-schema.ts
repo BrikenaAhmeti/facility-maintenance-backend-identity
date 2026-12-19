@@ -33,6 +33,7 @@ export const registrationRequestStatus = pgEnum('registration_request_status', [
   'pending',
   'approved',
   'rejected',
+  'awaiting_payment',
 ]);
 export const registrationSiteScopes = [
   'home',
