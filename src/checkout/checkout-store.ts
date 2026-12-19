@@ -7,6 +7,8 @@ import {
   paymentAttempts,
   receipts,
   subscriptions,
+  type Invoice,
+  type Subscription,
 } from '../database/checkout-schema';
 import type { RegistrationRequest, RegistrationSite } from '../database/identity-schema';
 import type { Quote } from '../database/quote-schema';
@@ -19,9 +21,8 @@ type Line = Pick<
   'siteRef' | 'code' | 'quantity' | 'unitPriceCents'
 >;
 
-export function checkoutLines(quote: Quote, sites: RegistrationSite[], annual: boolean) {
+export function checkoutLines(quote: Quote, sites: RegistrationSite[], months: number) {
   const refs = new Map(sites.map((site) => [siteAddressKey(site), site.ref]));
-  const months = annual ? 10 : 1;
   const lines: Line[] = [
     { code: 'plan_base', quantity: 1, unitPriceCents: quote.snapshot.basePriceCents },
   ];
@@ -42,28 +43,23 @@ export function checkoutLines(quote: Quote, sites: RegistrationSite[], annual: b
   }));
 }
 
-export async function findCheckoutInvoice(
-  transaction: AccountTransaction,
-  registrationId: string,
-  lock = false,
+export function checkoutInvoice(
+  { id, subscriptionId, status, currency, totalCents }: Invoice,
+  billingPeriod: Subscription['billingPeriod'],
 ) {
-  const query = transaction
-    .select({
-      id: invoices.id,
-      subscriptionId: subscriptions.id,
-      status: invoices.status,
-      currency: invoices.currency,
-      totalCents: invoices.totalCents,
-      billingPeriod: subscriptions.billingPeriod,
-    })
+  return { id, subscriptionId, status, currency, totalCents, billingPeriod };
+}
+
+export async function findCheckoutInvoice(transaction: AccountTransaction, registrationId: string) {
+  const [match] = await transaction
+    .select({ invoice: invoices, billingPeriod: subscriptions.billingPeriod })
     .from(subscriptions)
     .innerJoin(
       invoices,
       and(eq(invoices.subscriptionId, subscriptions.id), eq(invoices.sequence, initialInvoice)),
     )
     .where(eq(subscriptions.registrationRequestId, registrationId));
-  const matches = await (lock ? query.for('update', { of: invoices }) : query);
-  return matches.at(0);
+  return match && checkoutInvoice(match.invoice, match.billingPeriod);
 }
 
 export async function latestPaymentAttempt(transaction: AccountTransaction, invoiceId: string) {
@@ -72,12 +68,47 @@ export async function latestPaymentAttempt(transaction: AccountTransaction, invo
       id: paymentAttempts.id,
       status: paymentAttempts.status,
       attemptNumber: paymentAttempts.attemptNumber,
+      method: paymentAttempts.method,
     })
     .from(paymentAttempts)
     .where(eq(paymentAttempts.invoiceId, invoiceId))
     .orderBy(desc(paymentAttempts.attemptNumber))
     .limit(1);
   return attempts.at(0);
+}
+
+export async function preparePaymentAttempt(
+  transaction: AccountTransaction,
+  invoiceId: string,
+  method: 'test' | 'cash',
+) {
+  const previous = await latestPaymentAttempt(transaction, invoiceId);
+  if (previous?.status === 'pending') {
+    if (previous.method === method) return previous;
+    await transaction
+      .update(paymentAttempts)
+      .set({ status: 'cancelled' })
+      .where(eq(paymentAttempts.id, previous.id));
+  }
+  const [attempt] = await transaction
+    .insert(paymentAttempts)
+    .values({ invoiceId, method, attemptNumber: (previous?.attemptNumber ?? 0) + 1 })
+    .returning();
+  return attempt;
+}
+
+export function readInvoiceLines(transaction: AccountTransaction, invoiceId: string) {
+  return transaction
+    .select({
+      position: invoiceLines.position,
+      siteRef: invoiceLines.siteRef,
+      code: invoiceLines.code,
+      quantity: invoiceLines.quantity,
+      unitPriceCents: invoiceLines.unitPriceCents,
+    })
+    .from(invoiceLines)
+    .where(eq(invoiceLines.invoiceId, invoiceId))
+    .orderBy(invoiceLines.position);
 }
 
 export async function checkoutStatus(
@@ -88,17 +119,7 @@ export async function checkoutStatus(
   const { id: registrationRequestId, status } = request;
   if (!invoice) return { registrationRequestId, status, invoice: null };
 
-  const lines = await transaction
-    .select({
-      position: invoiceLines.position,
-      siteRef: invoiceLines.siteRef,
-      code: invoiceLines.code,
-      quantity: invoiceLines.quantity,
-      unitPriceCents: invoiceLines.unitPriceCents,
-    })
-    .from(invoiceLines)
-    .where(eq(invoiceLines.invoiceId, invoice.id))
-    .orderBy(invoiceLines.position);
+  const lines = await readInvoiceLines(transaction, invoice.id);
   const attempt = await latestPaymentAttempt(transaction, invoice.id);
   const [receipt] = await transaction
     .select({ id: receipts.id, issuedAt: receipts.issuedAt })

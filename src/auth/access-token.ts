@@ -12,8 +12,13 @@ type Account = Pick<
 export class AccessTokenSigner {
   constructor(private readonly keys: AuthKeys) {}
 
-  sign(account: Account, mode: (typeof maintenanceMode.enumValues)[number] | null) {
+  sign(
+    account: Account,
+    mode: (typeof maintenanceMode.enumValues)[number] | null,
+    grantExpiresAt: Date | null = null,
+  ) {
     const issuedAt = Math.floor(Date.now() / 1_000);
+    const expiresAt = issuedAt + 15 * 60;
     return new SignJWT({
       orgId: account.organizationId,
       role: account.role,
@@ -25,7 +30,11 @@ export class AccessTokenSigner {
       .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
       .setSubject(account.id)
       .setIssuedAt(issuedAt)
-      .setExpirationTime(issuedAt + 15 * 60)
+      .setExpirationTime(
+        grantExpiresAt
+          ? Math.min(expiresAt, Math.floor(grantExpiresAt.getTime() / 1_000))
+          : expiresAt,
+      )
       .sign(this.keys.signingKey);
   }
 }

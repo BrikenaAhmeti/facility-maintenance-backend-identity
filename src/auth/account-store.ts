@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { and, eq, isNull, type SQL } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
+import { clientAccessGrants } from '../database/checkout-schema';
 import type { Database } from '../database/database';
 import {
   organizations,
@@ -84,23 +85,32 @@ export async function requireActiveOrganization(
   organizationId: string | null,
   lock = true,
 ) {
-  if (!organizationId) return null;
+  if (!organizationId) return { mode: null, grantExpiresAt: null };
 
   const lookup = transaction
     .select({
       status: organizations.status,
-      maintenanceMode: organizations.maintenanceMode,
+      mode: organizations.maintenanceMode,
+      grantExpiresAt: clientAccessGrants.expiresAt,
     })
     .from(organizations)
+    .leftJoin(clientAccessGrants, eq(clientAccessGrants.organizationId, organizations.id))
     .where(eq(organizations.id, organizationId));
-  const [organization] = await (lock ? lookup.for('share') : lookup);
+  const [organization] = await (lock ? lookup.for('share', { of: organizations }) : lookup);
   if (organization?.status !== 'active') {
     throw new ForbiddenException({
       code: 'AUTH_ORGANIZATION_SUSPENDED',
       message: 'Organization is suspended',
     });
   }
-  return organization.maintenanceMode;
+  const { mode, grantExpiresAt } = organization;
+  if (grantExpiresAt && grantExpiresAt <= new Date()) {
+    throw new ForbiddenException({
+      code: 'CLIENT_GRANT_EXPIRED',
+      message: 'The dated client access grant has expired',
+    });
+  }
+  return { mode, grantExpiresAt };
 }
 
 export function requireActiveUser(transaction: AccountTransaction, user: User, lock = true) {

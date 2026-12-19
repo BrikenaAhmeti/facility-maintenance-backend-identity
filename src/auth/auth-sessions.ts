@@ -115,8 +115,8 @@ export class AuthSessions {
     sessionId: string,
     refreshExpiresAt: Date,
   ): Promise<SessionTokens> {
-    const mode = await requireActiveUser(transaction, user);
-    const accessToken = await this.signer.sign(user, mode);
+    const { mode, grantExpiresAt } = await requireActiveUser(transaction, user);
+    const accessToken = await this.signer.sign(user, mode, grantExpiresAt);
     const refreshToken = randomBytes(32).toString('base64url');
     await transaction.insert(refreshTokens).values({
       userId: user.id,

@@ -1,7 +1,10 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
+  date,
   foreignKey,
+  index,
   integer,
   pgEnum,
   pgTable,
@@ -12,7 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { organizations, registrationRequests } from './identity-schema';
+import { organizations, registrationRequests, users } from './identity-schema';
 import { planVersions } from './plan-catalog-schema';
 import { quotes, type QuoteExtra } from './quote-schema';
 
@@ -26,6 +29,7 @@ export const paymentAttemptStatus = pgEnum('payment_attempt_status', [
   'cancelled',
 ]);
 export const paymentOutcome = pgEnum('payment_outcome', ['success', 'decline', 'cancel']);
+export const paymentMethod = pgEnum('payment_method', ['test', 'cash']);
 
 export const registrationQuotes = pgTable(
   'registration_quotes',
@@ -77,6 +81,7 @@ export const subscriptions = pgTable(
       .references(() => planVersions.id, { onDelete: 'restrict' }),
     billingPeriod: billingPeriod('billing_period').notNull(),
     status: subscriptionStatus('status').default('pending').notNull(),
+    cancelAt: timestamp('cancel_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -85,6 +90,7 @@ export const subscriptions = pgTable(
       columns: [table.registrationRequestId],
       foreignColumns: [registrationQuotes.registrationRequestId],
     }).onDelete('restrict'),
+    index('subscriptions_organization_idx').on(table.organizationId),
   ],
 );
 
@@ -96,6 +102,8 @@ export const invoices = pgTable(
       .notNull()
       .references(() => subscriptions.id, { onDelete: 'restrict' }),
     sequence: integer('sequence').notNull(),
+    renewalOn: date('renewal_on'),
+    periods: integer('periods').default(1).notNull(),
     status: invoiceStatus('status').default('pending').notNull(),
     currency: text('currency').notNull(),
     totalCents: integer('total_cents').notNull(),
@@ -103,7 +111,10 @@ export const invoices = pgTable(
   },
   (table) => [
     unique('invoices_subscription_sequence_unique').on(table.subscriptionId, table.sequence),
+    unique('invoices_subscription_renewal_unique').on(table.subscriptionId, table.renewalOn),
     check('invoices_sequence_check', sql`${table.sequence} > 0`),
+    check('invoices_periods_check', sql`${table.periods} between 1 and 12`),
+    check('invoices_renewal_check', sql`(${table.sequence} = 1) = (${table.renewalOn} is null)`),
     check('invoices_total_check', sql`${table.totalCents} >= 0`),
   ],
 );
@@ -138,6 +149,7 @@ export const paymentAttempts = pgTable(
       .notNull()
       .references(() => invoices.id, { onDelete: 'restrict' }),
     attemptNumber: integer('attempt_number').notNull(),
+    method: paymentMethod('method').default('test').notNull(),
     status: paymentAttemptStatus('status').default('pending').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -187,3 +199,81 @@ export const subscriptionTerms = pgTable(
   },
   (table) => [check('subscription_terms_dates_check', sql`${table.endsAt} > ${table.startsAt}`)],
 );
+
+export const cashRecordingPermissions = pgTable('cash_recording_permissions', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'restrict' }),
+  granted: boolean('granted').notNull(),
+  changedBy: uuid('changed_by')
+    .notNull()
+    .references(() => users.id, { onDelete: 'restrict' }),
+  changedAt: timestamp('changed_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const cashPayments = pgTable(
+  'cash_payments',
+  {
+    invoiceId: uuid('invoice_id')
+      .primaryKey()
+      .references(() => receipts.invoiceId, { onDelete: 'restrict' }),
+    collectorId: uuid('collector_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    amountCents: integer('amount_cents').notNull(),
+    reference: text('reference').notNull(),
+    collectedOn: date('collected_on').notNull(),
+    paidThrough: date('paid_through').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('cash_payments_reference_unique').on(sql`lower(${table.reference})`),
+    check('cash_payments_amount_check', sql`${table.amountCents} > 0`),
+  ],
+);
+
+export const cashCorrections = pgTable(
+  'cash_corrections',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    invoiceId: uuid('invoice_id')
+      .notNull()
+      .references(() => cashPayments.invoiceId, { onDelete: 'restrict' }),
+    recordedBy: uuid('recorded_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    deltaCents: integer('delta_cents').notNull(),
+    reason: text('reason').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('cash_corrections_invoice_idx').on(table.invoiceId),
+    check('cash_corrections_delta_check', sql`${table.deltaCents} <> 0`),
+    check('cash_corrections_reason_check', sql`length(trim(${table.reason})) > 0`),
+  ],
+);
+
+export const clientAccessGrants = pgTable(
+  'client_access_grants',
+  {
+    organizationId: uuid('organization_id')
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: 'restrict' }),
+    grantedBy: uuid('granted_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    reason: text('reason').notNull(),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check('client_access_grants_term_check', sql`${table.expiresAt} > ${table.grantedAt}`),
+    check('client_access_grants_reason_check', sql`length(trim(${table.reason})) > 0`),
+  ],
+);
+
+export type Subscription = typeof subscriptions.$inferSelect;
+export type Invoice = typeof invoices.$inferSelect;
+export type PaymentAttempt = typeof paymentAttempts.$inferSelect;
+export type CashPayment = typeof cashPayments.$inferSelect;
+export type CashCorrection = typeof cashCorrections.$inferSelect;

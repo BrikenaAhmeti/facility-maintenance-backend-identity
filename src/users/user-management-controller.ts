@@ -12,6 +12,8 @@ import {
   Query,
 } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import { RecordCashPermissionDto } from '../billing/billing-dto';
+import { SetCashPermissionCommand } from '../billing/cash-recording';
 import { CurrentUser, Roles, type AuthenticatedUser } from '../shared/auth-decorators';
 import { userManagers, userReaders } from './user-management-access';
 import {
@@ -67,6 +69,17 @@ export class UserManagementController {
     @Body() { status }: UpdateUserStatusDto,
   ) {
     return this.commands.execute(new UpdateUserStatusCommand(sub, id, status));
+  }
+
+  @Patch(':id/permissions/record-cash')
+  @Roles('platform_admin')
+  @Header('Cache-Control', 'no-store')
+  setCashPermission(
+    @CurrentUser() { sub }: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() { granted }: RecordCashPermissionDto,
+  ) {
+    return this.commands.execute(new SetCashPermissionCommand(sub, id, granted));
   }
 
   @Post(':id/resend-invitation')

@@ -1,21 +1,14 @@
-import { ConflictException, InternalServerErrorException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
 import { Command, CommandBus, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
-import {
-  invoiceLines,
-  invoices,
-  paymentAttempts,
-  subscriptions,
-} from '../database/checkout-schema';
+import { createInitialInvoice } from '../billing/billing-store';
 import { Database } from '../database/database';
 import { lockRegistration } from '../registration/registration-commands';
-import { quoteTotal, readRegistrationQuote } from '../registration/registration-quote';
 import { invalidCheckoutCredential, requireCheckoutCredential } from './checkout-credential';
 import {
-  checkoutLines,
+  checkoutInvoice,
   checkoutStatus,
   findCheckoutInvoice,
-  initialInvoice,
-  latestPaymentAttempt,
+  preparePaymentAttempt,
 } from './checkout-store';
 import { SettlePaymentCommand } from './payment-settlement';
 import { TestPaymentAdapter, type PaymentOutcome } from './test-payment-adapter';
@@ -48,13 +41,7 @@ export class StartCheckoutHandler implements ICommandHandler<StartCheckoutComman
       const existing = await findCheckoutInvoice(transaction, request.id);
       if (existing) {
         if (request.status === 'awaiting_payment' && existing.status === 'pending') {
-          const attempt = await latestPaymentAttempt(transaction, existing.id);
-          if (attempt?.status === 'failed' || attempt?.status === 'cancelled') {
-            await transaction.insert(paymentAttempts).values({
-              invoiceId: existing.id,
-              attemptNumber: attempt.attemptNumber + 1,
-            });
-          }
+          await preparePaymentAttempt(transaction, existing.id, 'test');
         }
         return checkoutStatus(transaction, request, existing);
       }
@@ -65,49 +52,12 @@ export class StartCheckoutHandler implements ICommandHandler<StartCheckoutComman
         });
       }
 
-      const accepted = await readRegistrationQuote(transaction, request.id);
-      if (!accepted || !request.sites?.length) {
-        throw new InternalServerErrorException('The registration has no accepted quote or sites');
-      }
-      const { quote, billingPeriod } = accepted;
-      const annual = billingPeriod === 'annual';
-      const totalCents = quoteTotal(quote, billingPeriod);
-      const lines = checkoutLines(quote, request.sites, annual);
-      if (
-        lines.reduce((total, line) => total + line.quantity * line.unitPriceCents, 0) !== totalCents
-      ) {
-        throw new InternalServerErrorException('The invoice lines do not match the quote total');
-      }
-
-      const [subscription] = await transaction
-        .insert(subscriptions)
-        .values({
-          registrationRequestId: request.id,
-          planVersionId: quote.planVersionId,
-          billingPeriod,
-        })
-        .returning({ id: subscriptions.id });
-      const [invoice] = await transaction
-        .insert(invoices)
-        .values({
-          subscriptionId: subscription.id,
-          sequence: initialInvoice,
-          currency: quote.snapshot.currency,
-          totalCents,
-        })
-        .returning({
-          id: invoices.id,
-          subscriptionId: invoices.subscriptionId,
-          status: invoices.status,
-          currency: invoices.currency,
-          totalCents: invoices.totalCents,
-        });
-      await transaction
-        .insert(invoiceLines)
-        .values(lines.map((line) => ({ ...line, invoiceId: invoice.id })));
-      await transaction.insert(paymentAttempts).values({ invoiceId: invoice.id, attemptNumber: 1 });
-
-      return checkoutStatus(transaction, request, { ...invoice, billingPeriod });
+      const { subscription, invoice } = await createInitialInvoice(transaction, request);
+      return checkoutStatus(
+        transaction,
+        request,
+        checkoutInvoice(invoice, subscription.billingPeriod),
+      );
     });
 
     const invoice = checkout.invoice;

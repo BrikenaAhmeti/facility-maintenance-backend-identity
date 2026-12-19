@@ -11,9 +11,11 @@ import { hashToken } from '../src/auth/account-store';
 import { AuthKeys } from '../src/auth/auth-keys';
 import { IdentityEvents } from '../src/auth/identity-events';
 import { hashPassword } from '../src/auth/password-hash';
+import type { InvoiceDetails } from '../src/billing/billing-queries';
 import type { checkoutStatus } from '../src/checkout/checkout-store';
 import { TestPaymentAdapter, type PaymentOutcome } from '../src/checkout/test-payment-adapter';
 import {
+  cashPayments,
   checkoutCredentials,
   invoiceLines,
   invoices,
@@ -712,6 +714,405 @@ test(
             assert.ok(settled.invoice.receipt);
             assert.equal((await publishedEvent('RegistrationApproved', id)).version, 2);
           }
+        },
+      );
+
+      await context.test(
+        'records cash for three monthly periods and keeps a scoped audit trail',
+        async () => {
+          const [cashier] = await database
+            .insert(users)
+            .values({
+              email: 'cashier@example.test',
+              fullName: 'Cash Collector',
+              role: 'dispatcher',
+              status: 'active',
+              passwordHash: await hashPassword(randomBytes(24).toString('base64url')),
+            })
+            .returning();
+
+          async function tokenFor(userId: string, role: string) {
+            return new SignJWT({ roles: [role] })
+              .setProtectedHeader({ alg: 'RS256' })
+              .setSubject(userId)
+              .setExpirationTime('5m')
+              .sign(privateKey);
+          }
+
+          async function createPending(email: string, billingPeriod: 'monthly' | 'annual') {
+            const quote = await createQuote(email);
+            assert.equal(quote.monthlyTotalCents, 7400);
+            const result = await request(
+              'POST',
+              '/clients',
+              {
+                name: 'Çerdhja e re',
+                type: 'business',
+                businessNumber: 'company-billing',
+                admin: { email, fullName: 'Client Administrator', language: 'sq' },
+                quoteId: quote.id,
+                billingPeriod,
+              },
+              adminToken,
+            );
+            assert.equal(result.status, 201);
+            const pending = (await result.json()) as {
+              id: string;
+              status: string;
+              subscriptionId: string;
+              invoiceId: string;
+            };
+            assert.equal(pending.status, 'awaiting_payment');
+            assert.deepEqual(await database.select().from(users).where(eq(users.email, email)), []);
+            return pending;
+          }
+
+          async function activateClient(id: string) {
+            const invitation = await publishedEvent('RegistrationApproved', id);
+            const { token, userId, organizationId } = invitation.data;
+            assert.ok(typeof userId === 'string' && typeof organizationId === 'string');
+            assert.equal(
+              (
+                await request('POST', '/auth/activate', {
+                  token,
+                  password: 'Billing-Checks2026!',
+                })
+              ).status,
+              204,
+            );
+            return { token: await tokenFor(userId, 'client_admin'), organizationId };
+          }
+
+          const cashierToken = await tokenFor(cashier.id, 'dispatcher');
+          const monthly = await createPending('cash-monthly@example.test', 'monthly');
+          const path = '/subscriptions/' + monthly.subscriptionId;
+          const permission = '/users/' + cashier.id + '/permissions/record-cash';
+          const firstPreview = { periods: 1, collectedOn: '2025-01-31' };
+          await checkError(
+            await request('POST', path + '/cash/preview', firstPreview, cashierToken),
+            403,
+            'RECORD_CASH_REQUIRED',
+          );
+          assert.equal(
+            (await request('PATCH', permission, { granted: true }, cashierToken)).status,
+            403,
+          );
+          assert.equal(
+            (await request('PATCH', permission, { granted: true }, adminToken)).status,
+            200,
+          );
+          const opened = await request(
+            'POST',
+            path + '/cash',
+            {
+              ...firstPreview,
+              amountCents: 7400,
+              startsOn: firstPreview.collectedOn,
+              reference: 'CASH-FIRST',
+            },
+            cashierToken,
+          );
+          assert.equal(opened.status, 201);
+          assert.equal(
+            ((await opened.json()) as { invoiceId: string }).invoiceId,
+            monthly.invoiceId,
+          );
+          const client = await activateClient(monthly.id);
+          assert.equal(
+            (await request('POST', path + '/cash/preview', firstPreview, client.token)).status,
+            403,
+          );
+
+          const periods = { periods: 3, collectedOn: '2025-02-27' };
+          const preview = await request('POST', path + '/cash/preview', periods, cashierToken);
+          assert.equal(preview.status, 200);
+          const terms = (await preview.json()) as {
+            amountCents: number;
+            startsOn: string;
+            endsAt: string;
+            paidThrough: string;
+          };
+          assert.deepEqual(
+            [terms.amountCents, terms.startsOn, terms.endsAt, terms.paidThrough],
+            [22_200, '2025-02-28', '2025-05-31T00:00:00.000Z', '2025-05-30'],
+          );
+          const cash = {
+            ...periods,
+            amountCents: terms.amountCents,
+            startsOn: terms.startsOn,
+            reference: 'CASH-222',
+          };
+          await checkError(
+            await request('POST', path + '/cash', { ...cash, amountCents: 7400 }, cashierToken),
+            422,
+            'CASH_AMOUNT_MISMATCH',
+          );
+          const [firstPayment, secondPayment] = await Promise.all([
+            request('POST', path + '/cash', cash, cashierToken),
+            request('POST', path + '/cash', cash, cashierToken),
+          ]);
+          const [recorded, duplicate] =
+            firstPayment.status === 201
+              ? [firstPayment, secondPayment]
+              : [secondPayment, firstPayment];
+          assert.equal(recorded.status, 201);
+          const payment = (await recorded.json()) as { invoiceId: string; receiptId: string };
+          await checkError(duplicate, 409, 'CASH_REFERENCE_IN_USE');
+          const [ledger] = await database
+            .select()
+            .from(cashPayments)
+            .where(eq(cashPayments.invoiceId, payment.invoiceId));
+          assert.deepEqual(
+            [
+              ledger.collectorId,
+              ledger.amountCents,
+              ledger.reference,
+              ledger.collectedOn,
+              ledger.paidThrough,
+            ],
+            [cashier.id, 22_200, 'CASH-222', '2025-02-27', '2025-05-30'],
+          );
+          const cashEvent = await publishedEvent(
+            'SubscriptionRenewalPaid',
+            monthly.id,
+            ({ invoiceId }) => invoiceId === payment.invoiceId,
+          );
+          assert.deepEqual(
+            [cashEvent.version, cashEvent.data.method, cashEvent.data.amountCents],
+            [1, 'cash', 22_200],
+          );
+
+          const correction = '/invoices/' + payment.invoiceId + '/cash-corrections';
+          assert.equal(
+            (await request('POST', correction, { deltaCents: -200, reason: '   ' }, cashierToken))
+              .status,
+            400,
+          );
+          assert.equal(
+            (
+              await request(
+                'POST',
+                correction,
+                { deltaCents: -200, reason: 'Corrected counted cash' },
+                cashierToken,
+              )
+            ).status,
+            201,
+          );
+          const detail = await request(
+            'GET',
+            '/invoices/' + payment.invoiceId,
+            undefined,
+            client.token,
+          );
+          assert.equal(detail.status, 200);
+          const invoice = (await detail.json()) as InvoiceDetails;
+          assert.equal(invoice.totalCents, 22_200);
+          assert.equal(
+            invoice.lines.reduce(
+              (total, { quantity, unitPriceCents }) => total + quantity * unitPriceCents,
+              0,
+            ),
+            22_200,
+          );
+          assert.equal(invoice.corrections[0].invoiceId, payment.invoiceId);
+          assert.equal(invoice.corrections[0].reason, 'Corrected counted cash');
+          assert.equal(invoice.cash?.amountCents, 22_200);
+
+          const receiptPath = '/invoices/' + payment.invoiceId + '/receipt.pdf';
+          const pdf = await request('GET', receiptPath, undefined, client.token);
+          assert.equal(pdf.status, 200);
+          assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+          assert.equal(pdf.headers.get('cache-control'), 'no-store');
+          assert.match(pdf.headers.get('content-disposition') ?? '', new RegExp(payment.receiptId));
+          assert.equal(
+            Buffer.from(await pdf.arrayBuffer())
+              .subarray(0, 5)
+              .toString(),
+            '%PDF-',
+          );
+
+          const annual = await createPending('annual-renewal@example.test', 'annual');
+          const annualPath = '/subscriptions/' + annual.subscriptionId;
+          await checkError(
+            await request(
+              'POST',
+              annualPath + '/cash/preview',
+              { ...periods, periods: 2 },
+              cashierToken,
+            ),
+            422,
+            'INVALID_BILLING_PERIODS',
+          );
+          const yearly = await request(
+            'POST',
+            annualPath + '/cash/preview',
+            { ...periods, periods: 1 },
+            cashierToken,
+          );
+          assert.equal(yearly.status, 200);
+          const annualCash = (await yearly.json()) as { startsOn: string; amountCents: number };
+          assert.equal(annualCash.amountCents, 74_000);
+          await checkError(
+            await request(
+              'POST',
+              annualPath + '/cash',
+              {
+                periods: 1,
+                collectedOn: periods.collectedOn,
+                startsOn: annualCash.startsOn,
+                amountCents: annualCash.amountCents,
+                reference: '  cash-222  ',
+              },
+              cashierToken,
+            ),
+            409,
+            'CASH_REFERENCE_IN_USE',
+          );
+          assert.equal(
+            (await request('PATCH', permission, { granted: false }, adminToken)).status,
+            200,
+          );
+          await checkError(
+            await request(
+              'POST',
+              correction,
+              { deltaCents: -200, reason: 'No longer authorized' },
+              cashierToken,
+            ),
+            403,
+            'RECORD_CASH_REQUIRED',
+          );
+
+          const annualVerified = await verifyCheckout(annual.id, await codeFor(annual.id));
+          await checkoutResult(annual.id, annualVerified.checkoutCredential, 'success');
+          const other = await activateClient(annual.id);
+          assert.equal((await request('GET', receiptPath, undefined, other.token)).status, 404);
+          assert.equal(
+            (
+              await request(
+                'GET',
+                '/invoices?organizationId=' + client.organizationId,
+                undefined,
+                other.token,
+              )
+            ).status,
+            404,
+          );
+          const history = await request('GET', '/invoices', undefined, client.token);
+          assert.equal(history.status, 200);
+          const page = (await history.json()) as { data: { subscriptionId: string }[] };
+          assert.deepEqual(
+            page.data.map(({ subscriptionId }) => subscriptionId),
+            [monthly.subscriptionId, monthly.subscriptionId],
+          );
+
+          const renew = { renewalOn: '2025-05-31', testOutcome: 'decline' };
+          assert.equal((await request('POST', path + '/renew', renew, other.token)).status, 404);
+          process.env.NODE_ENV = 'production';
+          try {
+            await checkError(
+              await request('POST', path + '/renew', renew, client.token),
+              404,
+              'TEST_PAYMENT_DISABLED',
+            );
+          } finally {
+            process.env.NODE_ENV = 'test';
+          }
+          const declined = await request('POST', path + '/renew', renew, client.token);
+          assert.equal(declined.status, 200);
+          const unpaid = (await declined.json()) as NonNullable<Checkout['invoice']>;
+          assert.equal(unpaid.status, 'pending');
+          assert.equal(unpaid.paymentAttempt?.status, 'failed');
+          const failure = await publishedEvent(
+            'SubscriptionRenewalFailed',
+            monthly.id,
+            ({ invoiceId }) => invoiceId === unpaid.id,
+          );
+          assert.equal(failure.data.reason, 'declined');
+          const retry = '/invoices/' + unpaid.id + '/retry';
+          const succeeded = await request('POST', retry, { testOutcome: 'success' }, client.token);
+          assert.equal(succeeded.status, 200);
+          const paid = (await succeeded.json()) as NonNullable<Checkout['invoice']>;
+          assert.equal(paid.id, unpaid.id);
+          assert.equal(paid.status, 'paid');
+          assert.notEqual(paid.paymentAttempt?.id, unpaid.paymentAttempt?.id);
+          const paidEvent = await publishedEvent(
+            'SubscriptionRenewalPaid',
+            monthly.id,
+            ({ invoiceId }) => invoiceId === paid.id,
+          );
+          assert.equal(paidEvent.data.paidThrough, '2025-06-29');
+          const repeated = await request(
+            'POST',
+            path + '/renew',
+            { ...renew, testOutcome: 'success' },
+            client.token,
+          );
+          assert.equal(repeated.status, 200);
+          assert.deepEqual(await repeated.json(), paid);
+
+          const annualState = await request('GET', annualPath, undefined, other.token);
+          assert.equal(annualState.status, 200);
+          const nextYear = (await annualState.json()) as { renewalOn: string };
+          const annualRenewal = await request(
+            'POST',
+            annualPath + '/renew',
+            {
+              renewalOn: nextYear.renewalOn,
+              testOutcome: 'success',
+            },
+            other.token,
+          );
+          assert.equal(annualRenewal.status, 200);
+          const annualPaid = (await annualRenewal.json()) as NonNullable<Checkout['invoice']>;
+          assert.equal(annualPaid.totalCents, 74_000);
+          assert.equal(annualPaid.status, 'paid');
+
+          const next = await request('GET', annualPath, undefined, other.token);
+          const { renewalOn } = (await next.json()) as { renewalOn: string };
+          const pending = await request('POST', annualPath + '/renew', { renewalOn }, other.token);
+          assert.equal(pending.status, 200);
+          const lastInvoice = (await pending.json()) as NonNullable<Checkout['invoice']>;
+          assert.ok(lastInvoice.paymentAttempt);
+          const cancellation = await request(
+            'POST',
+            annualPath + '/cancel-at-term-end',
+            undefined,
+            other.token,
+          );
+          assert.equal(cancellation.status, 200);
+          const state = (await cancellation.json()) as {
+            status: string;
+            cancelAt: string;
+            renewalOn: null;
+          };
+          assert.equal(state.status, 'active');
+          assert.equal(state.cancelAt.slice(0, 10), renewalOn);
+          assert.equal(state.renewalOn, null);
+          const late = await adapter.simulate(
+            {
+              invoiceId: lastInvoice.id,
+              reference: lastInvoice.paymentAttempt.id,
+              amountCents: lastInvoice.totalCents,
+              currency: lastInvoice.currency,
+            },
+            'success',
+          );
+          assert.deepEqual(await (await callback(late)).json(), { status: 'ignored' });
+          await checkError(
+            await request('POST', '/invoices/' + lastInvoice.id + '/retry', {}, other.token),
+            409,
+            'SUBSCRIPTION_NOT_PAYABLE',
+          );
+          const terminated = await request(
+            'POST',
+            path + '/cancel-at-term-end',
+            undefined,
+            client.token,
+          );
+          assert.equal(terminated.status, 200);
+          assert.equal(((await terminated.json()) as { status: string }).status, 'cancelled');
         },
       );
     } finally {

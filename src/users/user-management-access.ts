@@ -20,5 +20,6 @@ export async function requireUserAccess(
   if (!actor) throw new UnauthorizedException('Invalid account');
   if (!roles.includes(actor.role)) throw new ForbiddenException('User management access required');
 
-  return { actor, mode: await requireActiveUser(transaction, actor, lock) };
+  const { mode } = await requireActiveUser(transaction, actor, lock);
+  return { actor, mode };
 }

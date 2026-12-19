@@ -194,7 +194,7 @@ export class ResendInvitationHandler implements ICommandHandler<ResendInvitation
           message: 'Account is not awaiting activation',
         });
       }
-      const mode = await requireActiveOrganization(transaction, user.organizationId);
+      const { mode } = await requireActiveOrganization(transaction, user.organizationId);
       if (user.role === 'client_technician' && mode !== 'self') {
         throw new ForbiddenException('Cannot invite a technician to a managed organization');
       }

@@ -8,7 +8,6 @@ import {
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { isUUID } from 'class-validator';
 import { and, eq } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
 import { AuthKeys } from '../auth/auth-keys';
 import { registrationQuotes } from '../database/checkout-schema';
 import { Database } from '../database/database';
@@ -26,6 +25,7 @@ import {
   quoteTotal,
   readBuyerQuote,
   readRegistrationQuote,
+  sitesFromQuote,
 } from './registration-quote';
 
 export class ReviewRegistrationCommand extends Command<RegistrationRequest> {
@@ -97,15 +97,7 @@ export class ReviewRegistrationHandler implements ICommandHandler<ReviewRegistra
             message: 'Approval requires a payable quote for the requested maintenance mode',
           });
         }
-        if (!sites?.length) {
-          sites = quote.snapshot.sites.map(({ city, address, scope }) => ({
-            ref: randomUUID(),
-            name: Array.from(address).slice(0, 120).join(''),
-            city,
-            address,
-            scope,
-          }));
-        }
+        if (!sites?.length) sites = sitesFromQuote(quote);
         assertQuoteSites(quote, sites);
         if (accepted?.quote.id !== quote.id) {
           if (accepted) {

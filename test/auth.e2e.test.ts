@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { jwtVerify } from 'jose';
 import assert from 'node:assert/strict';
@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import { AccessTokenSigner } from '../src/auth/access-token';
 import type { UserRecord } from '../src/auth/account-store';
 import { hashPassword } from '../src/auth/password-hash';
+import { clientAccessGrants } from '../src/database/checkout-schema';
 import { Database } from '../src/database/database';
 import {
   emailVerifications,
@@ -444,6 +445,15 @@ test(
         await client
           .delete(registrationRequests)
           .where(sql`${registrationRequests.email} like ${matchingEmail}`);
+        await client.delete(clientAccessGrants).where(
+          inArray(
+            clientAccessGrants.organizationId,
+            client
+              .select({ id: organizations.id })
+              .from(organizations)
+              .where(sql`${organizations.name} like ${matchingName}`),
+          ),
+        );
         await client.delete(users).where(sql`${users.email} like ${matchingEmail}`);
         await client.delete(organizations).where(sql`${organizations.name} like ${matchingName}`);
       } finally {
@@ -784,80 +794,121 @@ test(
       ['rejected', reason, admin.id],
     );
 
-    await context.test('platform admins can create, update and suspend a client', async () => {
-      const input = {
-        name: prefix + '% Direct Client',
-        type: 'business',
-        businessNumber: 'direct-001',
-        admin: { email: prefix + 'direct@example.test', fullName: 'Direct Client Admin' },
-      };
-      assert.equal((await send('POST', '/clients', input, dispatcherToken)).status, 403);
-      assert.equal(
-        (await send('POST', '/clients', { ...input, businessNumber: null }, adminToken)).status,
-        400,
-      );
-      const created = await send('POST', '/clients', input, adminToken);
-      assert.equal(created.status, 201);
-      const record = (await created.json()) as Organization & { admin: UserRecord };
-      assert.equal(record.status, 'active');
-      assert.equal(record.maintenanceMode, 'managed');
-      assert.equal(record.admin.role, 'client_admin');
-      assert.equal(record.admin.status, 'invited');
-      assert.equal(record.admin.orgId, record.id);
-      assert.ok(!('token' in record) && !('passwordHash' in record.admin));
-      await checkError(await send('POST', '/clients', input, adminToken), 409, 'EMAIL_IN_USE');
+    await context.test(
+      'platform admins can grant dated access, update and suspend a client',
+      async () => {
+        const validThrough = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+        const input = {
+          name: prefix + '% Direct Client',
+          type: 'business',
+          businessNumber: 'direct-001',
+          admin: { email: prefix + 'direct@example.test', fullName: 'Direct Client Admin' },
+        };
+        assert.equal((await send('POST', '/clients', input, dispatcherToken)).status, 403);
+        assert.equal(
+          (await send('POST', '/clients', { ...input, businessNumber: null }, adminToken)).status,
+          400,
+        );
+        await checkError(
+          await send('POST', '/clients', input, adminToken),
+          400,
+          'CLIENT_PAYMENT_OR_GRANT_REQUIRED',
+        );
+        const grant = { validThrough, reason: 'Dated service trial approved by operations' };
+        const created = await send('POST', '/clients', { ...input, grant }, adminToken);
+        assert.equal(created.status, 201);
+        const record = (await created.json()) as Organization & { admin: UserRecord };
+        assert.equal(record.status, 'active');
+        assert.equal(record.maintenanceMode, 'managed');
+        assert.equal(record.admin.role, 'client_admin');
+        assert.equal(record.admin.status, 'invited');
+        assert.equal(record.admin.orgId, record.id);
+        assert.ok(!('token' in record) && !('passwordHash' in record.admin));
+        const [audit] = await client
+          .select()
+          .from(clientAccessGrants)
+          .where(eq(clientAccessGrants.organizationId, record.id));
+        assert.equal(audit.grantedBy, admin.id);
+        assert.equal(audit.reason, grant.reason);
+        assert.ok(audit.expiresAt > audit.grantedAt);
+        await checkError(
+          await send('POST', '/clients', { ...input, grant }, adminToken),
+          409,
+          'EMAIL_IN_USE',
+        );
 
-      const query = new URLSearchParams({ search: prefix.toUpperCase() + '%', pageSize: '1' });
-      const list = await send('GET', '/clients?' + query, undefined, adminToken);
-      assert.equal(list.status, 200);
-      const page = (await list.json()) as { data: Organization[]; meta: unknown };
-      assert.deepEqual(page.meta, { page: 1, pageSize: 1, total: 1, totalPages: 1 });
-      assert.equal(page.data[0].id, record.id);
+        const query = new URLSearchParams({ search: prefix.toUpperCase() + '%', pageSize: '1' });
+        const list = await send('GET', '/clients?' + query, undefined, adminToken);
+        assert.equal(list.status, 200);
+        const page = (await list.json()) as { data: Organization[]; meta: unknown };
+        assert.deepEqual(page.meta, { page: 1, pageSize: 1, total: 1, totalPages: 1 });
+        assert.equal(page.data[0].id, record.id);
 
-      const clientPath = '/clients/' + record.id;
-      assert.equal((await send('GET', clientPath, undefined, dispatcherToken)).status, 403);
-      const name = input.name + ' Updated';
-      assert.equal((await send('PATCH', clientPath, { name }, adminToken)).status, 200);
-      assert.equal(
-        (await send('PATCH', clientPath + '/mode', { maintenanceMode: 'self' }, adminToken)).status,
-        200,
-      );
-      const mode = await findEvent('ClientModeChanged', name);
-      assert.equal(mode.data.orgId, record.id);
-      assert.equal(mode.data.maintenanceMode, 'self');
-      const found = await send('GET', clientPath, undefined, adminToken);
-      assert.equal(found.status, 200);
-      assert.equal(((await found.json()) as Organization).name, name);
+        const clientPath = '/clients/' + record.id;
+        assert.equal((await send('GET', clientPath, undefined, dispatcherToken)).status, 403);
+        const name = input.name + ' Updated';
+        assert.equal((await send('PATCH', clientPath, { name }, adminToken)).status, 200);
+        assert.equal(
+          (await send('PATCH', clientPath + '/mode', { maintenanceMode: 'self' }, adminToken))
+            .status,
+          200,
+        );
+        const mode = await findEvent('ClientModeChanged', name);
+        assert.equal(mode.data.orgId, record.id);
+        assert.equal(mode.data.maintenanceMode, 'self');
+        const found = await send('GET', clientPath, undefined, adminToken);
+        assert.equal(found.status, 200);
+        assert.equal(((await found.json()) as Organization).name, name);
 
-      const invite = await findEvent('UserInvited', input.admin.email);
-      assert.equal(
-        (await send('POST', '/auth/activate', { token: invite.data.token, password })).status,
-        204,
-      );
-      const login = { email: input.admin.email, password, client: 'mobile' };
-      const session = await send('POST', '/auth/login', login);
-      assert.equal(session.status, 200);
-      const { refreshToken } = (await session.json()) as TokenResponse;
-      assert.equal(
-        (await send('PATCH', clientPath + '/status', { status: 'suspended' }, adminToken)).status,
-        200,
-      );
-      await checkError(
-        await send('POST', '/auth/login', login),
-        403,
-        'AUTH_ORGANIZATION_SUSPENDED',
-      );
-      await checkError(
-        await send('POST', '/auth/refresh', { client: 'mobile', refreshToken }),
-        403,
-        'AUTH_ORGANIZATION_SUSPENDED',
-      );
-      assert.equal(
-        (await send('PATCH', clientPath + '/status', { status: 'active' }, adminToken)).status,
-        200,
-      );
-      assert.equal((await send('POST', '/auth/login', login)).status, 200);
-    });
+        const invite = await findEvent('UserInvited', input.admin.email);
+        assert.equal(
+          (await send('POST', '/auth/activate', { token: invite.data.token, password })).status,
+          204,
+        );
+        const login = { email: input.admin.email, password, client: 'mobile' };
+        const expiresAt = new Date(Date.now() + 5 * 60_000);
+        await client
+          .update(clientAccessGrants)
+          .set({ expiresAt })
+          .where(eq(clientAccessGrants.organizationId, record.id));
+        const session = await send('POST', '/auth/login', login);
+        assert.equal(session.status, 200);
+        const { accessToken, refreshToken } = (await session.json()) as TokenResponse;
+        const { payload } = await jwtVerify(accessToken, publicKey);
+        assert.equal(payload.exp, Math.floor(expiresAt.getTime() / 1_000));
+        assert.equal(
+          (await send('PATCH', clientPath + '/status', { status: 'suspended' }, adminToken)).status,
+          200,
+        );
+        await checkError(
+          await send('POST', '/auth/login', login),
+          403,
+          'AUTH_ORGANIZATION_SUSPENDED',
+        );
+        await checkError(
+          await send('POST', '/auth/refresh', { client: 'mobile', refreshToken }),
+          403,
+          'AUTH_ORGANIZATION_SUSPENDED',
+        );
+        assert.equal(
+          (await send('PATCH', clientPath + '/status', { status: 'active' }, adminToken)).status,
+          200,
+        );
+        assert.equal((await send('POST', '/auth/login', login)).status, 200);
+        await client
+          .update(clientAccessGrants)
+          .set({
+            grantedAt: new Date('2025-01-01T00:00:00.000Z'),
+            expiresAt: new Date('2025-01-02T00:00:00.000Z'),
+          })
+          .where(eq(clientAccessGrants.organizationId, record.id));
+        await checkError(
+          await send('GET', '/users/me', undefined, accessToken),
+          403,
+          'CLIENT_GRANT_EXPIRED',
+        );
+      },
+    );
   },
 );
 

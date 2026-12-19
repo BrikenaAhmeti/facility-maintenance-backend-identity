@@ -1,11 +1,33 @@
-import { NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { eq } from 'drizzle-orm';
 import { userRecord, type UserRecord } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
 import { queueUserInvitation } from '../auth/invitation-store';
+import { dayAfter } from '../billing/billing-calendar';
+import { createInitialInvoice } from '../billing/billing-store';
+import { clientAccessGrants } from '../database/checkout-schema';
 import { Database } from '../database/database';
-import { organizations, type Organization } from '../database/identity-schema';
+import {
+  organizations,
+  registrationRequests,
+  type Organization,
+} from '../database/identity-schema';
+import {
+  issueVerification,
+  reserveRegistrationEmail,
+  type VerificationReceipt,
+} from '../registration/registration-commands';
+import {
+  bindRegistrationQuote,
+  readBuyerQuote,
+  sitesFromQuote,
+  supportsCheckout,
+} from '../registration/registration-quote';
 import { requireUserAccess } from '../users/user-management-access';
 import type { CreateClientDto, UpdateClientDto } from './client-dto';
 import {
@@ -15,7 +37,11 @@ import {
   validateClientDetails,
 } from './client-store';
 
-export class CreateClientCommand extends Command<Organization & { admin: UserRecord }> {
+type CreatedClient =
+  | (Organization & { admin: UserRecord; accessGrant: typeof clientAccessGrants.$inferSelect })
+  | (VerificationReceipt & { subscriptionId: string; invoiceId: string });
+
+export class CreateClientCommand extends Command<CreatedClient> {
   constructor(
     readonly actorId: string,
     readonly input: CreateClientDto,
@@ -31,11 +57,58 @@ export class CreateClientHandler implements ICommandHandler<CreateClientCommand>
     private readonly keys: AuthKeys,
   ) {}
 
-  execute({ actorId, input: { admin: recipient, ...details } }: CreateClientCommand) {
+  execute({
+    actorId,
+    input: { admin: recipient, quoteId, billingPeriod, grant, ...details },
+  }: CreateClientCommand) {
     return this.database.client.transaction(async (transaction) => {
       await requireUserAccess(transaction, actorId, clientManagers);
       validateClientDetails(details);
+      if ((!quoteId && !grant) || (grant && (quoteId || billingPeriod))) {
+        throw new BadRequestException({
+          code: 'CLIENT_PAYMENT_OR_GRANT_REQUIRED',
+          message: 'Choose a payable quote or a dated access grant',
+        });
+      }
       const now = new Date();
+      await reserveRegistrationEmail(transaction, recipient.email);
+      if (quoteId) {
+        const quote = await readBuyerQuote(transaction, quoteId, recipient.email, now);
+        const [request] = await transaction
+          .insert(registrationRequests)
+          .values({
+            ...recipient,
+            organizationName: details.name,
+            organizationType: details.type,
+            maintenanceMode: details.maintenanceMode,
+            businessNumber: details.businessNumber,
+            buildingName: details.buildingName,
+            unitCount: details.unitCount,
+            sites: sitesFromQuote(quote),
+            status: 'awaiting_payment',
+            reviewedBy: actorId,
+            reviewedAt: now,
+          })
+          .returning();
+        await bindRegistrationQuote(transaction, request.id, quoteId, billingPeriod ?? 'monthly');
+        if (!(await supportsCheckout(transaction, request))) {
+          throw new UnprocessableEntityException({
+            code: 'REGISTRATION_QUOTE_NOT_PAYABLE',
+            message: 'Choose a payable quote for this client type and maintenance mode',
+          });
+        }
+        const { subscription, invoice } = await createInitialInvoice(transaction, request);
+        const verification = await issueVerification(transaction, this.keys, request, now);
+        return { ...verification, subscriptionId: subscription.id, invoiceId: invoice.id };
+      }
+      if (!grant) throw new BadRequestException('A dated access grant is required');
+      const expiresAt = dayAfter(grant.validThrough);
+      if (expiresAt <= now) {
+        throw new BadRequestException({
+          code: 'CLIENT_GRANT_EXPIRED',
+          message: 'The grant must cover the current date or a later date',
+        });
+      }
       const { client, admin, invitationId } = await createClient(
         transaction,
         this.keys,
@@ -43,8 +116,18 @@ export class CreateClientHandler implements ICommandHandler<CreateClientCommand>
         recipient,
         now,
       );
+      const [accessGrant] = await transaction
+        .insert(clientAccessGrants)
+        .values({
+          organizationId: client.id,
+          grantedBy: actorId,
+          reason: grant.reason,
+          grantedAt: now,
+          expiresAt,
+        })
+        .returning();
       await queueUserInvitation(transaction, admin, invitationId, now);
-      return { ...client, admin: userRecord(admin) };
+      return { ...client, admin: userRecord(admin), accessGrant };
     });
   }
 }

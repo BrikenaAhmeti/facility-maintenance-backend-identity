@@ -35,7 +35,7 @@ const verificationLifetimeMs = 15 * 60_000;
 const resendDelayMs = 60_000;
 const attemptLimit = 5;
 
-type VerificationReceipt = {
+export type VerificationReceipt = {
   id: string;
   status: 'pending_verification' | 'awaiting_payment';
   expiresAt: Date;
@@ -68,6 +68,27 @@ export async function lockRegistration(
     .where(eq(registrationRequests.id, id))
     .for('update');
   return request;
+}
+
+export async function reserveRegistrationEmail(
+  transaction: Pick<Database['client'], 'execute' | 'query'>,
+  email: string,
+) {
+  await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
+  const existingUser = await transaction.query.users.findFirst({
+    columns: { id: true },
+    where: sql`lower(${users.email}) = ${email}`,
+  });
+  if (existingUser) throw emailInUse();
+
+  const existingRequest = await transaction.query.registrationRequests.findFirst({
+    columns: { id: true },
+    where: and(
+      sql`lower(${registrationRequests.email}) = ${email}`,
+      inArray(registrationRequests.status, ['pending_verification', 'pending', 'awaiting_payment']),
+    ),
+  });
+  if (existingRequest) throw emailInUse();
 }
 
 export async function latestVerification(
@@ -151,26 +172,7 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
     }
     return this.database.client.transaction(async (transaction) => {
       const { email, fullName, organizationType } = input;
-      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
-
-      const existingUser = await transaction.query.users.findFirst({
-        columns: { id: true },
-        where: sql`lower(${users.email}) = ${email}`,
-      });
-      if (existingUser) throw emailInUse();
-
-      const existingRequest = await transaction.query.registrationRequests.findFirst({
-        columns: { id: true },
-        where: and(
-          sql`lower(${registrationRequests.email}) = ${email}`,
-          inArray(registrationRequests.status, [
-            'pending_verification',
-            'pending',
-            'awaiting_payment',
-          ]),
-        ),
-      });
-      if (existingRequest) throw emailInUse();
+      await reserveRegistrationEmail(transaction, email);
 
       const building = organizationType === 'building';
       const now = new Date();

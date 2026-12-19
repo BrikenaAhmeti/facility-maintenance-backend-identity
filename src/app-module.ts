@@ -11,10 +11,23 @@ import { AuthKeys } from './auth/auth-keys';
 import { AuthRateLimit, LoginIpGuard } from './auth/auth-rate-limit';
 import { AuthSessions } from './auth/auth-sessions';
 import { IdentityEvents } from './auth/identity-events';
+import { InvoiceController, SubscriptionController } from './billing/billing-controller';
+import {
+  GetInvoiceHandler,
+  GetSubscriptionHandler,
+  ListInvoicesHandler,
+} from './billing/billing-queries';
+import {
+  CorrectCashHandler,
+  PreviewCashHandler,
+  RecordCashHandler,
+  SetCashPermissionHandler,
+} from './billing/cash-recording';
+import { CancelSubscriptionHandler, PaySubscriptionHandler } from './billing/subscription-commands';
 import { StartCheckoutHandler } from './checkout/checkout-commands';
 import { CheckoutController } from './checkout/checkout-controller';
 import { GetCheckoutHandler } from './checkout/checkout-queries';
-import { SettlePaymentHandler } from './checkout/payment-settlement';
+import { PaymentSettlement, SettlePaymentHandler } from './checkout/payment-settlement';
 import { TestPaymentAdapter } from './checkout/test-payment-adapter';
 import { CreateClientHandler, UpdateClientHandler } from './clients/client-commands';
 import { ClientController } from './clients/client-controller';
@@ -68,6 +81,8 @@ import { ListUsersHandler } from './users/user-management-queries';
     PlanController,
     QuoteController,
     CheckoutController,
+    SubscriptionController,
+    InvoiceController,
   ],
   providers: [
     Database,
@@ -110,7 +125,17 @@ import { ListUsersHandler } from './users/user-management-queries';
     StartCheckoutHandler,
     GetCheckoutHandler,
     TestPaymentAdapter,
+    PaymentSettlement,
     SettlePaymentHandler,
+    PaySubscriptionHandler,
+    CancelSubscriptionHandler,
+    GetSubscriptionHandler,
+    ListInvoicesHandler,
+    GetInvoiceHandler,
+    SetCashPermissionHandler,
+    PreviewCashHandler,
+    RecordCashHandler,
+    CorrectCashHandler,
   ],
 })
 export class AppModule {}

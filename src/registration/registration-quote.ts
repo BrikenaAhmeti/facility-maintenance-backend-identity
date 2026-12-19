@@ -1,5 +1,6 @@
 import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import type { AccountTransaction } from '../auth/account-store';
 import { registrationQuotes, type billingPeriod } from '../database/checkout-schema';
 import type { RegistrationRequest, RegistrationSite } from '../database/identity-schema';
@@ -41,6 +42,16 @@ export function assertQuoteSites(quote: Quote, sites: RegistrationSite[] | null)
       message: 'The service addresses and scopes must match the quote',
     });
   }
+}
+
+export function sitesFromQuote(quote: Quote): RegistrationSite[] {
+  return quote.snapshot.sites.map(({ city, address, scope }) => ({
+    ref: randomUUID(),
+    name: Array.from(address).slice(0, 120).join(''),
+    city,
+    address,
+    scope,
+  }));
 }
 
 type BillingPeriod = (typeof billingPeriod.enumValues)[number];

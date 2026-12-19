@@ -262,6 +262,24 @@ export type IdentityEvent =
       data: PaymentReference & { reason: 'declined' | 'cancelled' };
     }
   | {
+      type: 'SubscriptionRenewalPaid';
+      data: PaymentReference & {
+        organizationId: string;
+        subscriptionId: string;
+        receiptId: string;
+        paidThrough: string;
+        method: 'test' | 'cash';
+      };
+    }
+  | {
+      type: 'SubscriptionRenewalFailed';
+      data: PaymentReference & {
+        organizationId: string;
+        subscriptionId: string;
+        reason: 'declined' | 'cancelled';
+      };
+    }
+  | {
       type: 'RegistrationRejected';
       data: RegistrationRecipient & { reason: string };
     };
