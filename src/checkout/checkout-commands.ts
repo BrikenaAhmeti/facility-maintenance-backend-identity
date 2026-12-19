@@ -1,5 +1,5 @@
 import { ConflictException, InternalServerErrorException } from '@nestjs/common';
-import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
+import { Command, CommandBus, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import {
   invoiceLines,
   invoices,
@@ -8,19 +8,23 @@ import {
 } from '../database/checkout-schema';
 import { Database } from '../database/database';
 import { lockRegistration } from '../registration/registration-commands';
-import { readRegistrationQuote } from '../registration/registration-quote';
+import { quoteTotal, readRegistrationQuote } from '../registration/registration-quote';
 import { invalidCheckoutCredential, requireCheckoutCredential } from './checkout-credential';
 import {
   checkoutLines,
   checkoutStatus,
   findCheckoutInvoice,
   initialInvoice,
+  latestPaymentAttempt,
 } from './checkout-store';
+import { SettlePaymentCommand } from './payment-settlement';
+import { TestPaymentAdapter, type PaymentOutcome } from './test-payment-adapter';
 
 export class StartCheckoutCommand extends Command<Awaited<ReturnType<typeof checkoutStatus>>> {
   constructor(
     readonly registrationRequestId: string,
     readonly credential: string,
+    readonly testOutcome?: PaymentOutcome,
   ) {
     super();
   }
@@ -28,16 +32,32 @@ export class StartCheckoutCommand extends Command<Awaited<ReturnType<typeof chec
 
 @CommandHandler(StartCheckoutCommand)
 export class StartCheckoutHandler implements ICommandHandler<StartCheckoutCommand> {
-  constructor(private readonly database: Database) {}
+  constructor(
+    private readonly database: Database,
+    private readonly commands: CommandBus,
+    private readonly adapter: TestPaymentAdapter,
+  ) {}
 
-  execute({ registrationRequestId, credential }: StartCheckoutCommand) {
-    return this.database.client.transaction(async (transaction) => {
+  async execute({ registrationRequestId, credential, testOutcome }: StartCheckoutCommand) {
+    if (testOutcome) this.adapter.requireAvailable();
+    const checkout = await this.database.client.transaction(async (transaction) => {
       const request = await lockRegistration(transaction, registrationRequestId);
       if (!request) throw invalidCheckoutCredential();
       await requireCheckoutCredential(transaction, request.id, credential);
 
       const existing = await findCheckoutInvoice(transaction, request.id);
-      if (existing) return checkoutStatus(transaction, request, existing);
+      if (existing) {
+        if (request.status === 'awaiting_payment' && existing.status === 'pending') {
+          const attempt = await latestPaymentAttempt(transaction, existing.id);
+          if (attempt?.status === 'failed' || attempt?.status === 'cancelled') {
+            await transaction.insert(paymentAttempts).values({
+              invoiceId: existing.id,
+              attemptNumber: attempt.attemptNumber + 1,
+            });
+          }
+        }
+        return checkoutStatus(transaction, request, existing);
+      }
       if (request.status !== 'awaiting_payment') {
         throw new ConflictException({
           code: 'CHECKOUT_NOT_AVAILABLE',
@@ -51,7 +71,7 @@ export class StartCheckoutHandler implements ICommandHandler<StartCheckoutComman
       }
       const { quote, billingPeriod } = accepted;
       const annual = billingPeriod === 'annual';
-      const totalCents = annual ? quote.annualTotalCents : quote.monthlyTotalCents;
+      const totalCents = quoteTotal(quote, billingPeriod);
       const lines = checkoutLines(quote, request.sites, annual);
       if (
         lines.reduce((total, line) => total + line.quantity * line.unitPriceCents, 0) !== totalCents
@@ -89,5 +109,20 @@ export class StartCheckoutHandler implements ICommandHandler<StartCheckoutComman
 
       return checkoutStatus(transaction, request, { ...invoice, billingPeriod });
     });
+
+    const invoice = checkout.invoice;
+    if (!testOutcome || invoice?.paymentAttempt?.status !== 'pending') return checkout;
+
+    const callback = await this.adapter.simulate(
+      {
+        invoiceId: invoice.id,
+        reference: invoice.paymentAttempt.id,
+        amountCents: invoice.totalCents,
+        currency: invoice.currency,
+      },
+      testOutcome,
+    );
+    const result = await this.commands.execute(new SettlePaymentCommand(callback));
+    return result.checkout;
   }
 }

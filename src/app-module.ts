@@ -14,6 +14,8 @@ import { IdentityEvents } from './auth/identity-events';
 import { StartCheckoutHandler } from './checkout/checkout-commands';
 import { CheckoutController } from './checkout/checkout-controller';
 import { GetCheckoutHandler } from './checkout/checkout-queries';
+import { SettlePaymentHandler } from './checkout/payment-settlement';
+import { TestPaymentAdapter } from './checkout/test-payment-adapter';
 import { CreateClientHandler, UpdateClientHandler } from './clients/client-commands';
 import { ClientController } from './clients/client-controller';
 import { GetClientHandler, ListClientsHandler } from './clients/client-queries';
@@ -107,6 +109,8 @@ import { ListUsersHandler } from './users/user-management-queries';
     CreateQuoteHandler,
     StartCheckoutHandler,
     GetCheckoutHandler,
+    TestPaymentAdapter,
+    SettlePaymentHandler,
   ],
 })
 export class AppModule {}

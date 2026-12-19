@@ -64,6 +64,13 @@
       "when": 1797713448548,
       "tag": "0008_registration-checkout",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797714171838,
+      "tag": "0009_checkout-settlement",
+      "breakpoints": true
     }
   ]
 }

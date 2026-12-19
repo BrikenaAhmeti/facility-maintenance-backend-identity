@@ -5,30 +5,39 @@ import { SignJWT } from 'jose';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { Pool } from 'pg';
 import { hashToken } from '../src/auth/account-store';
 import { AuthKeys } from '../src/auth/auth-keys';
 import { IdentityEvents } from '../src/auth/identity-events';
+import { hashPassword } from '../src/auth/password-hash';
 import type { checkoutStatus } from '../src/checkout/checkout-store';
+import { TestPaymentAdapter, type PaymentOutcome } from '../src/checkout/test-payment-adapter';
 import {
   checkoutCredentials,
   invoiceLines,
   invoices,
   paymentAttempts,
+  paymentResults,
   receipts,
   registrationQuotes,
   subscriptions,
+  subscriptionTerms,
 } from '../src/database/checkout-schema';
 import { readDatabaseUrl } from '../src/database/database-url';
 import {
   emailVerifications,
   identityEvents,
+  invitations,
   registrationRequests,
+  users,
 } from '../src/database/identity-schema';
 import { planVersions } from '../src/database/plan-catalog-schema';
 import { quotes, type Quote } from '../src/database/quote-schema';
 import { seedPlanCatalog } from '../src/database/seed-plan-catalog';
 import { createApp } from '../src/main';
+import { isRecord, type EventEnvelope, type NewEvent } from '../src/shared/event';
+import { EventPublisher } from '../src/shared/event-publisher';
 
 type Checkout = Awaited<ReturnType<typeof checkoutStatus>>;
 type Verification = {
@@ -80,15 +89,29 @@ test(
     process.env.REDIS_URL ??= 'redis://127.0.0.1:1';
     process.env.RABBITMQ_URL ??= 'amqp://127.0.0.1:1';
 
+    const previousMode = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'test';
     const app = await createApp({ logger: false });
     try {
-      context.mock.method(app.get(IdentityEvents), 'onApplicationBootstrap', () => {});
+      const outbox = app.get(IdentityEvents);
+      const startOutbox = outbox.onApplicationBootstrap.bind(outbox);
+      context.mock.method(outbox, 'onApplicationBootstrap', () => {});
       const keys = app.get(AuthKeys);
+      const [reviewer] = await database
+        .insert(users)
+        .values({
+          email: 'reviewer@example.test',
+          fullName: 'Plan Reviewer',
+          role: 'platform_admin',
+          status: 'active',
+          passwordHash: await hashPassword(randomBytes(24).toString('base64url')),
+        })
+        .returning({ id: users.id });
       await app.listen(0, '127.0.0.1');
       const base = (await app.getUrl()) + '/api/v1';
       const adminToken = await new SignJWT({ roles: ['platform_admin'] })
         .setProtectedHeader({ alg: 'RS256' })
-        .setSubject(randomUUID())
+        .setSubject(reviewer.id)
         .setExpirationTime('5m')
         .sign(privateKey);
 
@@ -176,8 +199,17 @@ test(
         return verified;
       }
 
-      function checkout(id: string, credential: string) {
-        return request('POST', '/checkout', { registrationRequestId: id }, credential);
+      function checkout(id: string, credential: string, testOutcome?: PaymentOutcome) {
+        return request('POST', '/checkout', { registrationRequestId: id, testOutcome }, credential);
+      }
+
+      async function checkoutResult(id: string, credential: string, testOutcome?: PaymentOutcome) {
+        const response = await checkout(id, credential, testOutcome);
+        assert.equal(response.status, 200);
+        const result = (await response.json()) as Checkout;
+        assert.ok(result.invoice);
+        assert.ok(result.invoice.paymentAttempt);
+        return { result, invoice: result.invoice, attempt: result.invoice.paymentAttempt };
       }
 
       function status(id: string, credential?: string) {
@@ -406,8 +438,286 @@ test(
           );
         },
       );
+      const published: EventEnvelope<Record<string, unknown>>[] = [];
+      context.mock.method(app.get(EventPublisher), 'publish', async (event: NewEvent) => {
+        assert.ok(event.eventId && event.occurredAt && isRecord(event.data));
+        const message = {
+          ...event,
+          eventId: event.eventId,
+          occurredAt: event.occurredAt,
+          data: event.data,
+          producer: 'identity',
+        };
+        published.push(message);
+        return message;
+      });
+      startOutbox();
+
+      const adapter = app.get(TestPaymentAdapter);
+      function callback(body: string) {
+        return request('POST', '/checkout/payment-callback', { callback: body });
+      }
+
+      async function publishedEvent(
+        type: string,
+        id: string,
+        matches: (data: Record<string, unknown>) => boolean = () => true,
+      ) {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const event = published.find(
+            ({ type: actual, data }) =>
+              actual === type && data.registrationRequestId === id && matches(data),
+          );
+          if (event) return event;
+          await setTimeout(25);
+        }
+        assert.fail('Event ' + type + ' was not published');
+      }
+
+      await context.test(
+        'checks payment callbacks and ignores duplicates and late results',
+        async () => {
+          const email = 'settlement@example.test';
+          const quote = await createQuote(email);
+          const id = await submit({
+            ...application(email),
+            quoteId: quote.id,
+            billingPeriod: 'annual',
+          });
+          const { checkoutCredential } = await verifyCheckout(id, await codeFor(id));
+          const { invoice, attempt } = await checkoutResult(id, checkoutCredential);
+          const payment = {
+            invoiceId: invoice.id,
+            reference: attempt.id,
+            amountCents: quote.annualTotalCents,
+            currency: 'EUR',
+          };
+
+          const forged = await request(
+            'POST',
+            '/checkout',
+            { registrationRequestId: id, success: true },
+            checkoutCredential,
+          );
+          assert.equal(forged.status, 400);
+          await checkError(await callback('invalid-signature'), 401, 'PAYMENT_CALLBACK_INVALID');
+          for (const mismatch of [
+            { invoiceId: randomUUID() },
+            { reference: randomUUID() },
+            { amountCents: payment.amountCents - 1 },
+            { currency: 'USD' },
+          ]) {
+            const signed = await adapter.simulate({ ...payment, ...mismatch }, 'success');
+            await checkError(await callback(signed), 422, 'PAYMENT_CALLBACK_MISMATCH');
+          }
+          const waiting = (await (await status(id, checkoutCredential)).json()) as Checkout;
+          assert.equal(waiting.invoice?.status, 'pending');
+          assert.deepEqual(await database.select().from(paymentResults), []);
+
+          const lateSuccess = await adapter.simulate(payment, 'success');
+          const declined = await checkoutResult(id, checkoutCredential, 'decline');
+          assert.equal(declined.invoice.id, invoice.id);
+          assert.equal(declined.attempt.status, 'failed');
+          assert.equal(declined.invoice.receipt, null);
+          await publishedEvent('PaymentFailed', id, ({ reason }) => reason === 'declined');
+
+          const ignored = await callback(lateSuccess);
+          assert.equal(ignored.status, 200);
+          assert.deepEqual(await ignored.json(), { status: 'ignored' });
+          assert.deepEqual(await database.select().from(users).where(eq(users.email, email)), []);
+
+          const cancelled = await checkoutResult(id, checkoutCredential, 'cancel');
+          assert.equal(cancelled.invoice.id, invoice.id);
+          assert.notEqual(cancelled.attempt.id, attempt.id);
+          assert.equal(cancelled.attempt.status, 'cancelled');
+          await publishedEvent('PaymentFailed', id, ({ reason }) => reason === 'cancelled');
+
+          const retry = await checkoutResult(id, checkoutCredential);
+          assert.equal(retry.invoice.id, invoice.id);
+          assert.notEqual(retry.attempt.id, cancelled.attempt.id);
+          assert.equal(retry.attempt.status, 'pending');
+          const success = await adapter.simulate(
+            { ...payment, reference: retry.attempt.id },
+            'success',
+          );
+          const results = await Promise.all([callback(success), callback(success)]);
+          assert.deepEqual(
+            results.map((response) => response.status),
+            [200, 200],
+          );
+          const acknowledgements = (await Promise.all(
+            results.map((response) => response.json()),
+          )) as { status: string }[];
+          assert.deepEqual(acknowledgements.map(({ status }) => status).sort(), [
+            'duplicate',
+            'processed',
+          ]);
+
+          const settled = await checkoutResult(id, checkoutCredential, 'success');
+          assert.equal(settled.result.status, 'approved');
+          assert.equal(settled.invoice.id, invoice.id);
+          assert.equal(settled.invoice.status, 'paid');
+          assert.equal(settled.attempt.id, retry.attempt.id);
+          assert.equal(settled.attempt.status, 'succeeded');
+          assert.ok(settled.invoice.receipt);
+
+          const lateDecline = await adapter.simulate(
+            { ...payment, reference: retry.attempt.id },
+            'decline',
+          );
+          assert.deepEqual(await (await callback(lateDecline)).json(), { status: 'ignored' });
+          const attempts = await database
+            .select()
+            .from(paymentAttempts)
+            .where(eq(paymentAttempts.invoiceId, invoice.id));
+          assert.deepEqual(attempts.map(({ status }) => status).sort(), [
+            'cancelled',
+            'failed',
+            'succeeded',
+          ]);
+          const [subscription] = await database
+            .select()
+            .from(subscriptions)
+            .where(eq(subscriptions.id, invoice.subscriptionId));
+          const [term] = await database
+            .select()
+            .from(subscriptionTerms)
+            .where(eq(subscriptionTerms.invoiceId, invoice.id));
+          const issuedReceipts = await database
+            .select()
+            .from(receipts)
+            .where(eq(receipts.invoiceId, invoice.id));
+          const administrators = await database.select().from(users).where(eq(users.email, email));
+          assert.equal(subscription.status, 'active');
+          assert.equal(term.endsAt.getUTCFullYear(), term.startsAt.getUTCFullYear() + 1);
+          assert.equal(issuedReceipts.length, 1);
+          assert.equal(issuedReceipts[0].issuedAt.getTime(), term.startsAt.getTime());
+          assert.equal(administrators.length, 1);
+          assert.equal(administrators[0].organizationId, subscription.organizationId);
+
+          const paid = await publishedEvent('PaymentSucceeded', id);
+          assert.deepEqual(
+            [paid.data.invoiceId, paid.data.amountCents, paid.data.receiptId],
+            [invoice.id, quote.annualTotalCents, settled.invoice.receipt.id],
+          );
+          const invitation = await publishedEvent('RegistrationApproved', id);
+          assert.equal(invitation.version, 2);
+          assert.equal(invitation.data.organizationId, subscription.organizationId);
+          assert.equal(invitation.data.userId, administrators[0].id);
+          const savedInvitations = await database
+            .select()
+            .from(invitations)
+            .where(eq(invitations.userId, administrators[0].id));
+          assert.equal(savedInvitations.length, 1);
+          const activation = await request('POST', '/auth/activate', {
+            token: invitation.data.token,
+            password: 'Reviewed-Account2026!',
+          });
+          assert.equal(activation.status, 204);
+        },
+      );
+
+      await context.test(
+        'disables simulation and callbacks outside development and test',
+        async () => {
+          const email = 'production-check@example.test';
+          const quote = await createQuote(email);
+          const id = await submit({ ...application(email), quoteId: quote.id });
+          const { checkoutCredential } = await verifyCheckout(id, await codeFor(id));
+          const { invoice, attempt } = await checkoutResult(id, checkoutCredential);
+          const signed = await adapter.simulate(
+            {
+              invoiceId: invoice.id,
+              reference: attempt.id,
+              amountCents: invoice.totalCents,
+              currency: invoice.currency,
+            },
+            'success',
+          );
+          process.env.NODE_ENV = 'production';
+          try {
+            await checkError(
+              await checkout(id, checkoutCredential, 'success'),
+              404,
+              'TEST_PAYMENT_DISABLED',
+            );
+            await checkError(await callback(signed), 404, 'TEST_PAYMENT_DISABLED');
+            const current = await checkoutResult(id, checkoutCredential);
+            assert.equal(current.invoice.status, 'pending');
+            assert.equal(current.attempt.id, attempt.id);
+            assert.equal(current.invoice.receipt, null);
+          } finally {
+            process.env.NODE_ENV = 'test';
+          }
+        },
+      );
+
+      await context.test(
+        'sends manual approvals to paid checkout before provisioning',
+        async () => {
+          for (const quoted of [true, false]) {
+            const email = quoted ? 'manual-quoted@example.test' : 'manual-legacy@example.test';
+            const quote = await createQuote(email, quoted ? 'private' : 'business');
+            const id = await submit({
+              ...application(email),
+              quoteId: quoted ? quote.id : undefined,
+              sites: quoted ? baseSites : undefined,
+            });
+            const firstCode = await codeFor(id);
+            const verified = await verify(id, firstCode);
+            assert.equal(verified.status, 200);
+            assert.deepEqual(await verified.json(), { id, status: 'pending' });
+
+            const path = '/registration-requests/' + id;
+            if (!quoted) {
+              await checkError(
+                await request('PATCH', path, { decision: 'approve' }, adminToken),
+                422,
+                'REGISTRATION_QUOTE_REQUIRED',
+              );
+            }
+            const approval = await request(
+              'PATCH',
+              path,
+              {
+                decision: 'approve',
+                quoteId: quoted ? undefined : quote.id,
+              },
+              adminToken,
+            );
+            assert.equal(approval.status, 200);
+            const review = (await approval.json()) as { status: string; sites: unknown[] };
+            assert.equal(review.status, 'awaiting_payment');
+            assert.equal(review.sites.length, 2);
+            assert.deepEqual(await database.select().from(users).where(eq(users.email, email)), []);
+            assert.deepEqual(
+              await database
+                .select()
+                .from(subscriptions)
+                .where(eq(subscriptions.registrationRequestId, id)),
+              [],
+            );
+
+            const newCode = await codeFor(id);
+            assert.notEqual(newCode, firstCode);
+            await publishedEvent('EmailVerificationRequested', id, ({ code }) => code === newCode);
+            await checkError(await verify(id, firstCode), 400, 'VERIFICATION_CODE_INVALID');
+            const { checkoutCredential } = await verifyCheckout(id, newCode);
+            const settled = await checkoutResult(id, checkoutCredential, 'success');
+            assert.equal(settled.result.status, 'approved');
+            assert.equal(settled.invoice.totalCents, quote.monthlyTotalCents);
+            assert.equal(settled.invoice.status, 'paid');
+            assert.equal(settled.attempt.status, 'succeeded');
+            assert.ok(settled.invoice.receipt);
+            assert.equal((await publishedEvent('RegistrationApproved', id)).version, 2);
+          }
+        },
+      );
     } finally {
       await app.close();
+      if (previousMode === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousMode;
     }
   },
 );

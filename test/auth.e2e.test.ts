@@ -420,7 +420,7 @@ test(
 );
 
 test(
-  'registration and client management create approved organizations',
+  'registration and client management enforce review and access rules',
   { skip: process.env.E2E_USE_SERVICES !== 'true', timeout: 30_000 },
   async (context) => {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -662,112 +662,90 @@ test(
       'VERIFICATION_CODE_INVALID',
     );
 
-    const approvals = await Promise.all([
-      request('PATCH', path, { decision: 'approve' }, adminToken),
-      request('PATCH', path, { decision: 'approve' }, adminToken),
-    ]);
-    assert.deepEqual(approvals.map(({ status }) => status).sort(), [200, 409]);
-    const legacyApproval = approvals.find(({ status }) => status === 200);
-    assert.ok(legacyApproval);
-    assert.equal(((await legacyApproval.json()) as RegistrationRequest).sites, null);
-    const approved = await findEvent('RegistrationApproved', email);
-    assert.equal(approved.version, 2);
-    assert.equal(approved.data.registrationRequestId, submitted.id);
-    assert.ok(typeof approved.data.token === 'string');
-    const [organization] = await client
-      .select()
-      .from(organizations)
-      .where(eq(organizations.name, companyName));
-    assert.equal(organization.businessNumber, business.businessNumber);
-    assert.equal(organization.maintenanceMode, 'self');
-    const [clientAdmin] = await client.select().from(users).where(eq(users.email, email));
+    await checkError(
+      await request('PATCH', path, { decision: 'approve' }, adminToken),
+      422,
+      'REGISTRATION_QUOTE_REQUIRED',
+    );
+    assert.deepEqual(await client.select().from(users).where(eq(users.email, email)), []);
     assert.deepEqual(
-      [clientAdmin.role, clientAdmin.status, clientAdmin.language, clientAdmin.organizationId],
-      ['client_admin', 'invited', 'sq', organization.id],
+      await client.select().from(organizations).where(eq(organizations.name, companyName)),
+      [],
     );
-    const [invitation] = await client
-      .select()
-      .from(invitations)
-      .where(eq(invitations.userId, clientAdmin.id));
-    assert.equal(
-      invitation.tokenHash,
-      createHash('sha256').update(approved.data.token).digest('hex'),
+
+    await context.test(
+      'keeps distinct sites in the same city with a pending application',
+      async () => {
+        const sites = [
+          {
+            name: 'North Building',
+            city: 'Tirana',
+            address: '10 Main Street',
+            scope: 'building_with_units',
+          },
+          {
+            name: 'Shared Courtyard',
+            city: 'Tirana',
+            address: '12 Main Street',
+            scope: 'common_areas',
+          },
+        ];
+        const email = prefix + 'sites@example.test';
+        const application = {
+          organizationType: 'building',
+          buildingName: 'Buildings ' + prefix,
+          unitCount: 12,
+          fullName: 'Building Admin',
+          maintenanceMode: 'managed',
+          email,
+        };
+        await checkError(
+          await request('POST', '', {
+            ...application,
+            sites: [sites[0], { ...sites[1], city: ' TIRANA ', address: '10  main street' }],
+          }),
+          400,
+          'REGISTRATION_DUPLICATE_ADDRESS',
+        );
+        assert.equal(
+          (
+            await request('POST', '', {
+              ...application,
+              sites: [{ ...sites[0], scope: 'private' }],
+            })
+          ).status,
+          400,
+        );
+        const submitted = await request('POST', '', { ...application, sites });
+        assert.equal(submitted.status, 201);
+        const { id } = (await submitted.json()) as { id: string };
+        const path = '/' + id;
+        const details = await request('GET', path, undefined, adminToken);
+        assert.equal(details.status, 200);
+        const { sites: savedSites } = (await details.json()) as RegistrationRequest;
+        assert.ok(savedSites);
+        assert.deepEqual(
+          savedSites.map(({ name, city, address, scope }) => ({ name, city, address, scope })),
+          sites,
+        );
+        const refs = savedSites.map(({ ref }) => ref);
+        assert.equal(new Set(refs).size, sites.length);
+        for (const ref of refs) assert.match(ref, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+
+        const verification = await findEvent('EmailVerificationRequested', email);
+        assert.equal(
+          (await request('POST', path + '/verify', { code: verification.data.code })).status,
+          200,
+        );
+        const pending = await request('GET', path, undefined, adminToken);
+        assert.equal(pending.status, 200);
+        const record = (await pending.json()) as RegistrationRequest;
+        assert.equal(record.status, 'pending');
+        assert.equal(record.organizationType, 'building');
+        assert.equal(record.maintenanceMode, 'managed');
+        assert.deepEqual(record.sites, savedSites);
+      },
     );
-    const activated = await fetch(base + '/auth/activate', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: approved.data.token, password }),
-    });
-    assert.equal(activated.status, 204);
-
-    await context.test('manually approves distinct sites in the same city', async () => {
-      const sites = [
-        {
-          name: 'North Building',
-          city: 'Tirana',
-          address: '10 Main Street',
-          scope: 'building_with_units',
-        },
-        {
-          name: 'Shared Courtyard',
-          city: 'Tirana',
-          address: '12 Main Street',
-          scope: 'common_areas',
-        },
-      ];
-      const email = prefix + 'sites@example.test';
-      const application = {
-        organizationType: 'building',
-        buildingName: 'Buildings ' + prefix,
-        unitCount: 12,
-        fullName: 'Building Admin',
-        maintenanceMode: 'managed',
-        email,
-      };
-      await checkError(
-        await request('POST', '', {
-          ...application,
-          sites: [sites[0], { ...sites[1], city: ' TIRANA ', address: '10  main street' }],
-        }),
-        400,
-        'REGISTRATION_DUPLICATE_ADDRESS',
-      );
-      assert.equal(
-        (await request('POST', '', { ...application, sites: [{ ...sites[0], scope: 'private' }] }))
-          .status,
-        400,
-      );
-      const submitted = await request('POST', '', { ...application, sites });
-      assert.equal(submitted.status, 201);
-      const { id } = (await submitted.json()) as { id: string };
-      const path = '/' + id;
-      const details = await request('GET', path, undefined, adminToken);
-      assert.equal(details.status, 200);
-      const { sites: savedSites } = (await details.json()) as RegistrationRequest;
-      assert.ok(savedSites);
-      assert.deepEqual(
-        savedSites.map(({ name, city, address, scope }) => ({ name, city, address, scope })),
-        sites,
-      );
-      const refs = savedSites.map(({ ref }) => ref);
-      assert.equal(new Set(refs).size, sites.length);
-      for (const ref of refs) assert.match(ref, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
-
-      const verification = await findEvent('EmailVerificationRequested', email);
-      assert.equal(
-        (await request('POST', path + '/verify', { code: verification.data.code })).status,
-        200,
-      );
-      const response = await request('PATCH', path, { decision: 'approve' }, adminToken);
-      assert.equal(response.status, 200);
-      const approved = (await response.json()) as RegistrationRequest;
-      assert.equal(approved.status, 'approved');
-      assert.equal(approved.organizationType, 'building');
-      assert.equal(approved.maintenanceMode, 'managed');
-      assert.deepEqual(approved.sites, savedSites);
-      const event = await findEvent('RegistrationApproved', email);
-      assert.equal(event.data.registrationRequestId, id);
-    });
 
     const buildingEmail = prefix + 'building@example.test';
     const building = await request('POST', '', {

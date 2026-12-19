@@ -151,6 +151,14 @@ export class ReviewRegistrationDto {
   @IsIn(['approve', 'reject'])
   decision!: 'approve' | 'reject';
 
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsUUID()
+  quoteId?: string;
+
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsIn(billingPeriod.enumValues)
+  billingPeriod?: (typeof billingPeriod.enumValues)[number];
+
   @ValidateIf(
     (body: ReviewRegistrationDto, value: unknown) => body.decision === 'reject' || value != null,
   )

@@ -14,7 +14,6 @@ import {
   hasActiveCheckoutCredential,
   issueCheckoutCredential,
 } from '../checkout/checkout-credential';
-import { registrationQuotes } from '../database/checkout-schema';
 import { Database } from '../database/database';
 import {
   emailVerifications,
@@ -25,7 +24,12 @@ import {
 } from '../database/identity-schema';
 import { siteAddressKey } from '../site-address';
 import type { SubmitRegistrationDto } from './registration-dto';
-import { acceptQuote, supportsCheckout } from './registration-quote';
+import {
+  assertQuoteSites,
+  bindRegistrationQuote,
+  readBuyerQuote,
+  supportsCheckout,
+} from './registration-quote';
 
 const verificationLifetimeMs = 15 * 60_000;
 const resendDelayMs = 60_000;
@@ -66,7 +70,7 @@ export async function lockRegistration(
   return request;
 }
 
-async function latestVerification(
+export async function latestVerification(
   transaction: AccountTransaction,
   id: string,
 ): Promise<typeof emailVerifications.$inferSelect | undefined> {
@@ -79,7 +83,7 @@ async function latestVerification(
   return verification;
 }
 
-async function issueVerification(
+export async function issueVerification(
   transaction: AccountTransaction,
   keys: AuthKeys,
   request: RegistrationRequest,
@@ -171,8 +175,9 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
       const building = organizationType === 'building';
       const now = new Date();
       const quote = input.quoteId
-        ? await acceptQuote(transaction, input.quoteId, email, sites, now)
+        ? await readBuyerQuote(transaction, input.quoteId, email, now)
         : undefined;
+      if (quote) assertQuoteSites(quote, sites);
       const [request] = await transaction
         .insert(registrationRequests)
         .values({
@@ -192,21 +197,12 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
         })
         .returning();
       if (quote) {
-        const [accepted] = await transaction
-          .insert(registrationQuotes)
-          .values({
-            registrationRequestId: request.id,
-            quoteId: quote.id,
-            billingPeriod: input.billingPeriod ?? 'monthly',
-          })
-          .onConflictDoNothing({ target: registrationQuotes.quoteId })
-          .returning({ quoteId: registrationQuotes.quoteId });
-        if (!accepted) {
-          throw new ConflictException({
-            code: 'QUOTE_ALREADY_USED',
-            message: 'This quote is already linked to a registration',
-          });
-        }
+        await bindRegistrationQuote(
+          transaction,
+          request.id,
+          quote.id,
+          input.billingPeriod ?? 'monthly',
+        );
       }
       return issueVerification(transaction, this.keys, request, now);
     });

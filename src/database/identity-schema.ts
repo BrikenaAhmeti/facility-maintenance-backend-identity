@@ -214,6 +214,14 @@ export type ClientState = Omit<Organization, 'id' | 'createdAt'> & {
   createdAt: string;
 };
 
+type PaymentReference = {
+  registrationRequestId: string;
+  invoiceId: string;
+  paymentAttemptId: string;
+  amountCents: number;
+  currency: 'EUR';
+};
+
 export type IdentityEvent =
   | { type: 'UserActivated' | 'UserUpdated' | 'UserDeactivated'; data: UserState }
   | { type: 'ClientUpdated' | 'ClientModeChanged'; data: ClientState }
@@ -244,6 +252,14 @@ export type IdentityEvent =
         userId: string;
         expiresAt: string;
       };
+    }
+  | {
+      type: 'PaymentSucceeded';
+      data: PaymentReference & { organizationId: string; receiptId: string };
+    }
+  | {
+      type: 'PaymentFailed';
+      data: PaymentReference & { reason: 'declined' | 'cancelled' };
     }
   | {
       type: 'RegistrationRejected';

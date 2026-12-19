@@ -1,17 +1,16 @@
 import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import type { AccountTransaction } from '../auth/account-store';
-import { registrationQuotes } from '../database/checkout-schema';
+import { registrationQuotes, type billingPeriod } from '../database/checkout-schema';
 import type { RegistrationRequest, RegistrationSite } from '../database/identity-schema';
 import { customerSegments } from '../database/plan-catalog-schema';
-import { quotes } from '../database/quote-schema';
+import { quotes, type Quote } from '../database/quote-schema';
 import { siteAddressKey } from '../site-address';
 
-export async function acceptQuote(
+export async function readBuyerQuote(
   transaction: AccountTransaction,
   quoteId: string,
   email: string,
-  sites: RegistrationSite[] | null,
   now: Date,
 ) {
   const [quote] = await transaction
@@ -25,6 +24,10 @@ export async function acceptQuote(
     throw new ConflictException({ code: 'QUOTE_EXPIRED', message: 'The quote has expired' });
   }
 
+  return quote;
+}
+
+export function assertQuoteSites(quote: Quote, sites: RegistrationSite[] | null) {
   const quotedSites = new Map(
     quote.snapshot.sites.map((site) => [siteAddressKey(site), site.scope]),
   );
@@ -38,7 +41,31 @@ export async function acceptQuote(
       message: 'The service addresses and scopes must match the quote',
     });
   }
-  return quote;
+}
+
+type BillingPeriod = (typeof billingPeriod.enumValues)[number];
+
+export function quoteTotal(quote: Quote, period: BillingPeriod) {
+  return period === 'annual' ? quote.annualTotalCents : quote.monthlyTotalCents;
+}
+
+export async function bindRegistrationQuote(
+  transaction: AccountTransaction,
+  registrationRequestId: string,
+  quoteId: string,
+  billingPeriod: BillingPeriod,
+) {
+  const [accepted] = await transaction
+    .insert(registrationQuotes)
+    .values({ registrationRequestId, quoteId, billingPeriod })
+    .onConflictDoNothing({ target: registrationQuotes.quoteId })
+    .returning({ quoteId: registrationQuotes.quoteId });
+  if (!accepted) {
+    throw new ConflictException({
+      code: 'QUOTE_ALREADY_USED',
+      message: 'This quote is already linked to a registration',
+    });
+  }
 }
 
 export async function readRegistrationQuote(
@@ -64,7 +91,7 @@ export async function supportsCheckout(
   request: RegistrationRequest,
 ) {
   const accepted = await readRegistrationQuote(transaction, request.id);
-  if (!accepted) return false;
+  if (!accepted || quoteTotal(accepted.quote, accepted.billingPeriod) <= 0) return false;
 
   const { segmentCode, maintenanceMode, sites } = accepted.quote.snapshot;
   if (

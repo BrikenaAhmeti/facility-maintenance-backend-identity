@@ -12,7 +12,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { registrationRequests } from './identity-schema';
+import { organizations, registrationRequests } from './identity-schema';
 import { planVersions } from './plan-catalog-schema';
 import { quotes, type QuoteExtra } from './quote-schema';
 
@@ -23,7 +23,9 @@ export const paymentAttemptStatus = pgEnum('payment_attempt_status', [
   'pending',
   'succeeded',
   'failed',
+  'cancelled',
 ]);
+export const paymentOutcome = pgEnum('payment_outcome', ['success', 'decline', 'cancel']);
 
 export const registrationQuotes = pgTable(
   'registration_quotes',
@@ -67,6 +69,9 @@ export const subscriptions = pgTable(
   {
     id: uuid('id').defaultRandom().primaryKey(),
     registrationRequestId: uuid('registration_request_id').notNull().unique(),
+    organizationId: uuid('organization_id').references(() => organizations.id, {
+      onDelete: 'restrict',
+    }),
     planVersionId: uuid('plan_version_id')
       .notNull()
       .references(() => planVersions.id, { onDelete: 'restrict' }),
@@ -160,4 +165,25 @@ export const receipts = pgTable(
       foreignColumns: [paymentAttempts.invoiceId, paymentAttempts.attemptNumber],
     }).onDelete('restrict'),
   ],
+);
+
+export const paymentResults = pgTable('payment_results', {
+  eventId: uuid('event_id').primaryKey(),
+  paymentAttemptId: uuid('payment_attempt_id')
+    .notNull()
+    .references(() => paymentAttempts.id, { onDelete: 'restrict' }),
+  outcome: paymentOutcome('outcome').notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const subscriptionTerms = pgTable(
+  'subscription_terms',
+  {
+    invoiceId: uuid('invoice_id')
+      .primaryKey()
+      .references(() => invoices.id, { onDelete: 'restrict' }),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [check('subscription_terms_dates_check', sql`${table.endsAt} > ${table.startsAt}`)],
 );

@@ -42,8 +42,12 @@ export function checkoutLines(quote: Quote, sites: RegistrationSite[], annual: b
   }));
 }
 
-export async function findCheckoutInvoice(transaction: AccountTransaction, registrationId: string) {
-  const matches = await transaction
+export async function findCheckoutInvoice(
+  transaction: AccountTransaction,
+  registrationId: string,
+  lock = false,
+) {
+  const query = transaction
     .select({
       id: invoices.id,
       subscriptionId: subscriptions.id,
@@ -58,7 +62,22 @@ export async function findCheckoutInvoice(transaction: AccountTransaction, regis
       and(eq(invoices.subscriptionId, subscriptions.id), eq(invoices.sequence, initialInvoice)),
     )
     .where(eq(subscriptions.registrationRequestId, registrationId));
+  const matches = await (lock ? query.for('update', { of: invoices }) : query);
   return matches.at(0);
+}
+
+export async function latestPaymentAttempt(transaction: AccountTransaction, invoiceId: string) {
+  const attempts = await transaction
+    .select({
+      id: paymentAttempts.id,
+      status: paymentAttempts.status,
+      attemptNumber: paymentAttempts.attemptNumber,
+    })
+    .from(paymentAttempts)
+    .where(eq(paymentAttempts.invoiceId, invoiceId))
+    .orderBy(desc(paymentAttempts.attemptNumber))
+    .limit(1);
+  return attempts.at(0);
 }
 
 export async function checkoutStatus(
@@ -80,12 +99,7 @@ export async function checkoutStatus(
     .from(invoiceLines)
     .where(eq(invoiceLines.invoiceId, invoice.id))
     .orderBy(invoiceLines.position);
-  const [paymentAttempt] = await transaction
-    .select({ id: paymentAttempts.id, status: paymentAttempts.status })
-    .from(paymentAttempts)
-    .where(eq(paymentAttempts.invoiceId, invoice.id))
-    .orderBy(desc(paymentAttempts.attemptNumber))
-    .limit(1);
+  const attempt = await latestPaymentAttempt(transaction, invoice.id);
   const [receipt] = await transaction
     .select({ id: receipts.id, issuedAt: receipts.issuedAt })
     .from(receipts)
@@ -97,7 +111,7 @@ export async function checkoutStatus(
     invoice: {
       ...invoice,
       lines,
-      paymentAttempt: paymentAttempt ?? null,
+      paymentAttempt: attempt ? { id: attempt.id, status: attempt.status } : null,
       receipt: receipt ?? null,
     },
   };
