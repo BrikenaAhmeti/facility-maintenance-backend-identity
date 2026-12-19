@@ -34,6 +34,20 @@ export const registrationRequestStatus = pgEnum('registration_request_status', [
   'approved',
   'rejected',
 ]);
+export const registrationSiteScopes = [
+  'home',
+  'common_areas',
+  'building_with_units',
+  'business',
+] as const;
+
+export type RegistrationSite = {
+  ref: string;
+  name: string;
+  city: string;
+  address: string;
+  scope: (typeof registrationSiteScopes)[number];
+};
 
 function dateTime(name: string) {
   return timestamp(name, { withTimezone: true });
@@ -101,6 +115,7 @@ export const registrationRequests = pgTable(
     organizationName: text('organization_name').notNull(),
     organizationType: organizationType('organization_type').notNull(),
     maintenanceMode: maintenanceMode('maintenance_mode').notNull(),
+    sites: jsonb('sites').$type<RegistrationSite[]>(),
     businessNumber: text('business_number'),
     buildingName: text('building_name'),
     unitCount: integer('unit_count'),

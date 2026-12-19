@@ -7,17 +7,15 @@ import {
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { isUUID } from 'class-validator';
 import { and, eq } from 'drizzle-orm';
-import type { AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
-import { createClient } from '../clients/client-store';
 import { Database } from '../database/database';
 import {
   identityEvents,
   registrationRequests,
   users,
-  type IdentityEvent,
   type RegistrationRequest,
 } from '../database/identity-schema';
+import { createRegistrationClient } from './registration-approval';
 import { lockRegistration } from './registration-commands';
 import type { ReviewRegistrationDto } from './registration-dto';
 
@@ -66,15 +64,17 @@ export class ReviewRegistrationHandler implements ICommandHandler<ReviewRegistra
 
       const now = new Date();
       const reason = review.reason ?? null;
-      let event: IdentityEvent;
       if (review.decision === 'approve') {
-        event = await this.approve(transaction, request, now);
+        await createRegistrationClient(transaction, this.keys, request, now);
       } else {
         if (!reason?.trim()) throw new BadRequestException('A rejection reason is required');
-        event = {
-          type: 'RegistrationRejected',
-          data: { email: request.email, language: request.language, reason },
-        };
+        await transaction.insert(identityEvents).values({
+          occurredAt: now,
+          event: {
+            type: 'RegistrationRejected',
+            data: { email: request.email, language: request.language, reason },
+          },
+        });
       }
 
       const [updated] = await transaction
@@ -87,46 +87,7 @@ export class ReviewRegistrationHandler implements ICommandHandler<ReviewRegistra
         })
         .where(eq(registrationRequests.id, id))
         .returning();
-      await transaction.insert(identityEvents).values({ occurredAt: now, event });
       return updated;
     });
-  }
-
-  private async approve(
-    transaction: AccountTransaction,
-    request: RegistrationRequest,
-    now: Date,
-  ): Promise<IdentityEvent> {
-    const { client, admin, invitationId, expiresAt } = await createClient(
-      transaction,
-      this.keys,
-      {
-        name: request.organizationName,
-        type: request.organizationType,
-        maintenanceMode: request.maintenanceMode,
-        businessNumber: request.businessNumber,
-        buildingName: request.buildingName,
-        unitCount: request.unitCount,
-      },
-      {
-        email: request.email.trim().toLowerCase(),
-        fullName: request.fullName,
-        phone: request.phone,
-        language: request.language,
-      },
-      now,
-    );
-    return {
-      type: 'RegistrationApproved',
-      data: {
-        registrationRequestId: request.id,
-        organizationId: client.id,
-        userId: admin.id,
-        email: request.email,
-        language: request.language,
-        invitationId,
-        expiresAt: expiresAt.toISOString(),
-      },
-    };
   }
 }

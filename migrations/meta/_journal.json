@@ -29,6 +29,13 @@
       "when": 1797116837844,
       "tag": "0003_registration",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797642399126,
+      "tag": "0004_registration-sites",
+      "breakpoints": true
     }
   ]
 }

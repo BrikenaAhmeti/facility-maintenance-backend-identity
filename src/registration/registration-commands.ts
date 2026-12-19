@@ -30,6 +30,27 @@ type VerificationReceipt = {
   expiresAt: Date;
 };
 
+function normalizeAddressPart(value: string) {
+  return value.trim().replace(/\s+/g, ' ').normalize().toLowerCase();
+}
+
+function registrationSites(sites: SubmitRegistrationDto['sites']): RegistrationRequest['sites'] {
+  if (!sites) return null;
+
+  const addresses = new Set<string>();
+  return sites.map(({ name, city, address, scope }) => {
+    const key = JSON.stringify([normalizeAddressPart(city), normalizeAddressPart(address)]);
+    if (addresses.has(key)) {
+      throw new BadRequestException({
+        code: 'REGISTRATION_DUPLICATE_ADDRESS',
+        message: 'Each site must have a different address',
+      });
+    }
+    addresses.add(key);
+    return { ref: randomUUID(), name, city, address, scope };
+  });
+}
+
 export async function lockRegistration(
   transaction: AccountTransaction,
   id: string,
@@ -110,6 +131,7 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
   ) {}
 
   execute({ input, language }: SubmitRegistrationCommand) {
+    const sites = registrationSites(input.sites);
     return this.database.client.transaction(async (transaction) => {
       const { email, fullName, organizationType } = input;
       await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
@@ -137,6 +159,7 @@ export class SubmitRegistrationHandler implements ICommandHandler<SubmitRegistra
           email,
           fullName,
           organizationType,
+          sites,
           organizationName: (building ? input.buildingName : input.organizationName) ?? fullName,
           businessNumber: organizationType === 'business' ? input.businessNumber : null,
           buildingName: building ? input.buildingName : null,

@@ -1,8 +1,10 @@
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  IsArray,
   IsEmail,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   Length,
@@ -10,13 +12,16 @@ import {
   MaxLength,
   Min,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import {
   maintenanceMode,
   organizationType,
   registrationRequestStatus,
+  registrationSiteScopes,
   userLanguage,
   type RegistrationRequest,
+  type RegistrationSite,
 } from '../database/identity-schema';
 import { PaginationDto } from '../pagination';
 
@@ -25,6 +30,26 @@ function trim({ value }: { value: unknown }) {
 }
 
 const maxInteger = 2_147_483_647;
+
+class RegistrationSiteDto {
+  @Transform(trim)
+  @IsString()
+  @Length(1, 120)
+  name!: string;
+
+  @Transform(trim)
+  @IsString()
+  @Length(1, 120)
+  city!: string;
+
+  @Transform(trim)
+  @IsString()
+  @Length(1, 254)
+  address!: string;
+
+  @IsIn(registrationSiteScopes)
+  scope!: RegistrationSite['scope'];
+}
 
 export class SubmitRegistrationDto {
   @Transform(({ value }: { value: unknown }) =>
@@ -51,6 +76,13 @@ export class SubmitRegistrationDto {
   @IsOptional()
   @IsIn(maintenanceMode.enumValues)
   maintenanceMode?: RegistrationRequest['maintenanceMode'];
+
+  @IsOptional()
+  @IsArray()
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => RegistrationSiteDto)
+  sites?: RegistrationSiteDto[] | null;
 
   @IsOptional()
   @IsIn(userLanguage.enumValues)
