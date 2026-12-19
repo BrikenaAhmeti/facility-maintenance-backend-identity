@@ -3,10 +3,12 @@ import {
   boolean,
   check,
   integer,
+  pgEnum,
   pgTable,
   primaryKey,
   text,
   time,
+  timestamp,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -19,6 +21,14 @@ export const customerSegments = pgTable('customer_segments', {
   nameSq: text('name_sq').notNull(),
 });
 
+export const cities = pgTable('cities', {
+  code: text('code').primaryKey(),
+  nameEn: text('name_en').notNull(),
+  nameSq: text('name_sq').notNull(),
+});
+
+export const planVersionStatus = pgEnum('plan_version_status', ['draft', 'published', 'archived']);
+
 export const planVersions = pgTable(
   'plan_versions',
   {
@@ -27,15 +37,33 @@ export const planVersions = pgTable(
     name: text('name').notNull(),
     version: integer('version').notNull(),
     maintenanceMode: maintenanceMode('maintenance_mode').notNull(),
+    status: planVersionStatus('status').default('draft').notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
     billingIntervalMonths: integer('billing_interval_months').notNull(),
     basePriceCents: integer('base_price_cents').notNull(),
   },
   (table) => [
     uniqueIndex('plan_versions_code_version_unique').on(table.code, table.version),
+    uniqueIndex('plan_versions_published_code_unique')
+      .on(table.code)
+      .where(sql`${table.status} = 'published'`),
     check('plan_versions_version_check', sql`${table.version} > 0`),
     check('plan_versions_billing_interval_check', sql`${table.billingIntervalMonths} > 0`),
     check('plan_versions_base_price_check', sql`${table.basePriceCents} >= 0`),
   ],
+);
+
+export const planSegments = pgTable(
+  'plan_segments',
+  {
+    planVersionId: uuid('plan_version_id')
+      .notNull()
+      .references(() => planVersions.id, { onDelete: 'cascade' }),
+    segmentCode: text('segment_code')
+      .notNull()
+      .references(() => customerSegments.code),
+  },
+  (table) => [primaryKey({ columns: [table.planVersionId, table.segmentCode] })],
 );
 
 export const planSitePricing = pgTable(
@@ -61,8 +89,15 @@ export const planCategoryCoverage = pgTable(
       .references(() => planVersions.id, { onDelete: 'cascade' }),
     categoryCode: text('category_code').notNull(),
     covered: boolean('covered').notNull(),
+    emergencyOnly: boolean('emergency_only').default(false).notNull(),
   },
-  (table) => [primaryKey({ columns: [table.planVersionId, table.categoryCode] })],
+  (table) => [
+    primaryKey({ columns: [table.planVersionId, table.categoryCode] }),
+    check(
+      'plan_category_coverage_emergency_check',
+      sql`not ${table.emergencyOnly} or ${table.covered}`,
+    ),
+  ],
 );
 
 export const planItemCoverage = pgTable(
@@ -73,8 +108,15 @@ export const planItemCoverage = pgTable(
       .references(() => planVersions.id, { onDelete: 'cascade' }),
     itemTypeId: text('item_type_id').notNull(),
     covered: boolean('covered').notNull(),
+    emergencyOnly: boolean('emergency_only').default(false).notNull(),
   },
-  (table) => [primaryKey({ columns: [table.planVersionId, table.itemTypeId] })],
+  (table) => [
+    primaryKey({ columns: [table.planVersionId, table.itemTypeId] }),
+    check(
+      'plan_item_coverage_emergency_check',
+      sql`not ${table.emergencyOnly} or ${table.covered}`,
+    ),
+  ],
 );
 
 export const planServiceHours = pgTable(
@@ -101,12 +143,20 @@ export const planLimits = pgTable(
     planVersionId: uuid('plan_version_id')
       .primaryKey()
       .references(() => planVersions.id, { onDelete: 'cascade' }),
-    maxNodes: integer('max_nodes').notNull(),
-    maxTechnicians: integer('max_technicians').notNull(),
+    maxNodes: integer('max_nodes'),
+    maxTechnicians: integer('max_technicians'),
+    maxNodesPerSite: integer('max_nodes_per_site'),
+    visitsPerSitePerYear: integer('visits_per_site_per_year'),
+    registeredAcUnitsPerSite: integer('registered_ac_units_per_site'),
+    acCleaningsPerSitePerYear: integer('ac_cleanings_per_site_per_year'),
   },
   (table) => [
     check('plan_limits_max_nodes_check', sql`${table.maxNodes} >= 0`),
     check('plan_limits_max_technicians_check', sql`${table.maxTechnicians} >= 0`),
+    check('plan_limits_max_nodes_per_site_check', sql`${table.maxNodesPerSite} >= 0`),
+    check('plan_limits_visits_check', sql`${table.visitsPerSitePerYear} >= 0`),
+    check('plan_limits_registered_ac_units_check', sql`${table.registeredAcUnitsPerSite} >= 0`),
+    check('plan_limits_ac_cleanings_check', sql`${table.acCleaningsPerSitePerYear} >= 0`),
   ],
 );
 
@@ -119,7 +169,10 @@ export const planAddOns = pgTable(
     code: text('code').notNull(),
     nameEn: text('name_en').notNull(),
     nameSq: text('name_sq').notNull(),
-    priceCents: integer('price_cents').notNull(),
+    priceCents: integer('price_cents'),
+    requiredCategoryCode: text('required_category_code'),
+    segmentCodes: text('segment_codes').array().default([]).notNull(),
+    extendsHours24x7: boolean('extends_hours_24x7').default(false).notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.planVersionId, table.code] }),

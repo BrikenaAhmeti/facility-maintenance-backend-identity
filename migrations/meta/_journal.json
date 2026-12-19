@@ -43,6 +43,13 @@
       "when": 1797696889392,
       "tag": "0005_plan-catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797697616388,
+      "tag": "0006_plan-lifecycle",
+      "breakpoints": true
     }
   ]
 }

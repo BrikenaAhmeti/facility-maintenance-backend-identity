@@ -16,6 +16,11 @@ import { ClientController } from './clients/client-controller';
 import { GetClientHandler, ListClientsHandler } from './clients/client-queries';
 import { Database } from './database/database';
 import { HealthController } from './health/health-controller';
+import { EditCatalogHandler, ListCatalogHandler } from './plans/catalog-commands';
+import { CatalogController } from './plans/catalog-controller';
+import { ChangePlanHandler } from './plans/plan-commands';
+import { PlanController } from './plans/plan-controller';
+import { ListPlansHandler, ListPlanVersionsHandler } from './plans/plan-queries';
 import {
   ResendVerificationHandler,
   SubmitRegistrationHandler,
@@ -52,6 +57,8 @@ import { ListUsersHandler } from './users/user-management-queries';
     RegistrationController,
     UserManagementController,
     ClientController,
+    CatalogController,
+    PlanController,
   ],
   providers: [
     Database,
@@ -85,6 +92,11 @@ import { ListUsersHandler } from './users/user-management-queries';
     UpdateClientHandler,
     ListClientsHandler,
     GetClientHandler,
+    EditCatalogHandler,
+    ListCatalogHandler,
+    ChangePlanHandler,
+    ListPlansHandler,
+    ListPlanVersionsHandler,
   ],
 })
 export class AppModule {}
