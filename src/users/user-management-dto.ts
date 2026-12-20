@@ -23,7 +23,9 @@ function TeamCodes() {
   return applyDecorators(
     Transform(({ value }: { value: unknown }) =>
       Array.isArray(value)
-        ? value.map((code: unknown) => (typeof code === 'string' ? code.trim().toLowerCase() : code))
+        ? value.map((code: unknown) =>
+            typeof code === 'string' ? code.trim().toLowerCase() : code,
+          )
         : value,
     ),
     ValidateIf(whenDefined),

@@ -112,7 +112,11 @@ export class UpdateUserCommand extends Command<UserRecord> {
 export class UpdateUserHandler implements ICommandHandler<UpdateUserCommand> {
   constructor(private readonly database: Database) {}
 
-  execute({ actorId, userId, changes: { skills, unitIds, cityCodes, allSkills } }: UpdateUserCommand) {
+  execute({
+    actorId,
+    userId,
+    changes: { skills, unitIds, cityCodes, allSkills },
+  }: UpdateUserCommand) {
     return this.database.client.transaction(async (transaction) => {
       const { user } = await lockManagedUser(transaction, actorId, userId);
       const changes = { skills, unitIds, cityCodes, allSkills };
@@ -204,10 +208,14 @@ export class SetManageMaintenanceHandler implements ICommandHandler<SetManageMai
   execute({ actorId, userId, granted }: SetManageMaintenanceCommand) {
     return this.database.client.transaction(async (transaction) => {
       const { user, mode } = await lockManagedUser(transaction, actorId, userId, ['client_admin']);
-      if (user.role !== 'client_technician' || (granted && (mode !== 'self' || user.status !== 'active'))) {
+      if (
+        user.role !== 'client_technician' ||
+        (granted && (mode !== 'self' || user.status !== 'active'))
+      ) {
         throw new ForbiddenException({
           code: 'MANAGE_MAINTENANCE_NOT_ALLOWED',
-          message: 'Only active technicians in self-managed organizations may supervise maintenance',
+          message:
+            'Only active technicians in self-managed organizations may supervise maintenance',
         });
       }
       if (user.manageMaintenance === granted) return userRecord(user);

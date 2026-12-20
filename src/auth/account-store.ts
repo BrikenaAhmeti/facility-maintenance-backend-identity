@@ -13,7 +13,10 @@ import {
   type UserState,
 } from '../database/identity-schema';
 
-export type AccountTransaction = Pick<Database['client'], 'select' | 'insert' | 'update' | 'execute'>;
+export type AccountTransaction = Pick<
+  Database['client'],
+  'select' | 'insert' | 'update' | 'execute'
+>;
 
 export function emailInUse() {
   return new ConflictException({ code: 'EMAIL_IN_USE', message: 'Email is already in use' });

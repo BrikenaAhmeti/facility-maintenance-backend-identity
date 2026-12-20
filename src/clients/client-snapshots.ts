@@ -24,8 +24,13 @@ import type {
 } from './client-snapshot-types';
 
 function cityKey(city: string) {
-  return city.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '-').replace(/^-|-$/g, '');
+  return city
+    .trim()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '-')
+    .replace(/^-|-$/g, '');
 }
 
 export async function readClientSnapshots(
@@ -122,8 +127,10 @@ export async function readClientSnapshots(
     members: members.map((member) => teamMember(member, client.maintenanceMode, active)),
     siteCities: sites.map(({ ref, city }) => {
       const key = cityKey(city);
-      const matches = cityCatalog.filter(({ code, nameEn, nameSq }) =>
-        code === key || cityKey(nameEn) === key || cityKey(nameSq) === key);
+      const matches = cityCatalog.filter(
+        ({ code, nameEn, nameSq }) =>
+          code === key || cityKey(nameEn) === key || cityKey(nameSq) === key,
+      );
       return { ref, cityCode: matches.length > 1 ? null : (matches[0]?.code ?? (key || null)) };
     }),
   };

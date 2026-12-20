@@ -33,7 +33,10 @@ export async function requireTeamAccess(
   lock = true,
 ) {
   const access = await requireUserAccess(transaction, actorId, roles, lock);
-  if (access.actor.role === 'client_technician' && !canManageMaintenance(access.actor, access.mode)) {
+  if (
+    access.actor.role === 'client_technician' &&
+    !canManageMaintenance(access.actor, access.mode)
+  ) {
     throw new ForbiddenException('Maintenance management permission is required');
   }
   return access;
