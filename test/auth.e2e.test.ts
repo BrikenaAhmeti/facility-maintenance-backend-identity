@@ -8,7 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import { AccessTokenSigner } from '../src/auth/access-token';
 import type { UserRecord } from '../src/auth/account-store';
 import { hashPassword } from '../src/auth/password-hash';
-import { clientAccessGrants } from '../src/database/checkout-schema';
+import { clientAccessGrants, invoices, registrationQuotes, subscriptions, subscriptionTerms } from '../src/database/checkout-schema';
 import { Database } from '../src/database/database';
 import {
   emailVerifications,
@@ -23,6 +23,10 @@ import {
   type RegistrationRequest,
 } from '../src/database/identity-schema';
 import { createApp } from '../src/main';
+import { quotes } from '../src/database/quote-schema';
+import { seedDemoTerms } from '../src/database/seed-demo-terms';
+import { seedPlanCatalog } from '../src/database/seed-plan-catalog';
+import { IdentityReplay } from '../src/events-replay';
 import { isRecord, type EventEnvelope, type NewEvent } from '../src/shared/event';
 import { EventPublisher } from '../src/shared/event-publisher';
 import { RedisClient } from '../src/shared/redis-client';
@@ -341,7 +345,7 @@ test(
         });
       }
       assert.equal((await fetch(profileUrl)).status, 401);
-      assert.deepEqual(await (await profile('GET')).json(), activated.data);
+      assert.deepEqual(await (await profile('GET')).json(), { ...activated.data as object, mode: 'self', permissions: [] });
       assert.equal((await profile('PATCH', { role: 'platform_admin' })).status, 400);
       const update = await profile('PATCH', {
         fullName: 'Updated Technician',
@@ -353,7 +357,7 @@ test(
       assert.equal(updated.fullName, 'Updated Technician');
       assert.equal(updated.phone, '+38344123456');
       assert.equal(updated.language, 'en');
-      assert.deepEqual((await event('UserUpdated')).data, updated);
+      assert.deepEqual({ ...(await event('UserUpdated')).data as object, mode: 'self', permissions: [] }, updated);
 
       const forgotten = await Promise.all([
         post('forgot-password', { email: invitedEmail.toUpperCase() }),
@@ -932,7 +936,7 @@ test(
 );
 
 test(
-  'user management scopes invitations and edits, rotates activation tokens, and revokes sessions',
+  'team management scopes invitations and supervisor grants, enforces seats, and revokes sessions',
   { skip: process.env.E2E_USE_SERVICES !== 'true', timeout: 30_000 },
   async (context) => {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -950,6 +954,17 @@ test(
         await client.delete(identityEvents)
           .where(sql`${identityEvents.event}->'data'->>'email' like ${prefix + '%'}
             or ${identityEvents.event}->'data'->>'orgId' in (${selfId}, ${managedId})`);
+        const [subscription] = await client.select().from(subscriptions).where(eq(subscriptions.organizationId, selfId));
+        if (subscription) {
+          await client.delete(subscriptionTerms).where(inArray(subscriptionTerms.invoiceId,
+            client.select({ id: invoices.id }).from(invoices).where(eq(invoices.subscriptionId, subscription.id)),
+          ));
+          await client.delete(invoices).where(eq(invoices.subscriptionId, subscription.id));
+          await client.delete(subscriptions).where(eq(subscriptions.id, subscription.id));
+          const [relation] = await client.delete(registrationQuotes).where(eq(registrationQuotes.registrationRequestId, subscription.registrationRequestId)).returning();
+          await client.delete(registrationRequests).where(eq(registrationRequests.id, subscription.registrationRequestId));
+          if (relation) await client.delete(quotes).where(eq(quotes.id, relation.quoteId));
+        }
         await client.delete(users).where(sql`${users.email} like ${prefix + '%'}`);
         await client
           .delete(organizations)
@@ -968,7 +983,8 @@ test(
       if (
         orgId !== selfId &&
         orgId !== managedId &&
-        (typeof email !== 'string' || !email.startsWith(prefix))
+        (typeof email !== 'string' || !email.startsWith(prefix)) &&
+        event.type !== 'PlatformTeamMemberSnapshot'
       ) {
         return publish(event);
       }
@@ -1032,6 +1048,16 @@ test(
         },
       ])
       .returning();
+    await client.transaction(async (transaction) => {
+      await seedPlanCatalog(transaction);
+      await seedDemoTerms(transaction, [{
+        orgId: selfId,
+        ownerEmail: selfAdmin.email,
+        planCode: 'start',
+        segmentCode: 'small_business',
+        site: { name: 'Head office', address: '10 Main Street', city: 'Tirana', scope: 'business' },
+      }], new Date());
+    });
     const signer = app.get(AccessTokenSigner);
     const platformToken = await signer.sign(platformAdmin, null);
     const selfToken = await signer.sign(selfAdmin, 'self');
@@ -1069,6 +1095,9 @@ test(
       email: email('tech'),
       fullName: '% Technician',
       role: 'client_technician',
+      cityCodes: ['tirana', 'durres'],
+      skills: ['electrical', 'plumbing'],
+      allSkills: true,
     };
     assert.equal((await request('POST', invite, platformToken, technician)).status, 403);
     assert.equal((await request('POST', invite, managedToken, technician)).status, 403);
@@ -1080,6 +1109,9 @@ test(
     assert.equal(tech.status, 201);
     const techRecord = (await tech.json()) as UserRecord;
     assert.equal(techRecord.orgId, selfId);
+    assert.deepEqual(techRecord.cityCodes, technician.cityCodes);
+    assert.deepEqual(techRecord.skills, technician.skills);
+    assert.equal(techRecord.allSkills, true);
     const techPath = '/users/' + techRecord.userId;
     const member = await request('POST', invite, managedToken, {
       email: email('member'),
@@ -1124,6 +1156,49 @@ test(
     const updated = await findEvent('UserUpdated', technician.email);
     assert.deepEqual(updated.data.skills, changes.skills);
     assert.deepEqual(updated.data.unitIds, changes.unitIds);
+
+    const permission = techPath + '/permissions/manage-maintenance';
+    assert.equal((await request('PATCH', permission, managedToken, { granted: true })).status, 404);
+    assert.equal((await request('PATCH', permission, selfToken, { granted: true })).status, 403);
+    const techInvitation = await findEvent('UserInvited', technician.email);
+    assert.equal((await request('POST', '/auth/activate', undefined, { token: techInvitation.data.token, password })).status, 204);
+    const [activeTech] = await client.select().from(users).where(eq(users.id, techRecord.userId));
+    const techToken = await signer.sign(activeTech, 'self');
+    assert.equal((await request('PATCH', permission, selfToken, { granted: true })).status, 200);
+    assert.equal((await request('PATCH', techPath + '/permissions/record-cash', techToken, { granted: true })).status, 403);
+    assert.equal((await request('GET', '/users?orgId=' + managedId, techToken)).status, 403);
+    const inviteMember = { email: email('delegate-member'), fullName: 'Invited by technician', role: 'client_user' };
+    assert.equal((await request('POST', invite, techToken, inviteMember)).status, 201);
+    assert.equal((await request('GET', '/users/me', techToken)).status, 200);
+    const teamSnapshot = async (granted: boolean) => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const latest = events.findLast((event) => event.type === 'ClientTeamSnapshot' && event.data.orgId === selfId);
+        const member = (latest?.data.members as { userId: string; permissions: string[] }[] | undefined)
+          ?.find(({ userId }) => userId === techRecord.userId);
+        if (latest && member && member.permissions.includes('manage_maintenance') === granted) return latest;
+        await setTimeout(25);
+      }
+      assert.fail('The current team snapshot was not published');
+    };
+    const granted = await teamSnapshot(true);
+    assert.equal(granted.version, 1);
+    assert.equal((await request('PATCH', permission, selfToken, { granted: false })).status, 200);
+    assert.equal((await request('POST', invite, techToken, inviteMember)).status, 403);
+    assert.equal((await request('GET', '/users', techToken)).status, 403);
+    const revoked = await teamSnapshot(false);
+    assert.ok(Number(revoked.data.membershipRevision) > Number(granted.data.membershipRevision));
+    const replay = new IdentityReplay(app.get(Database));
+    for await (const event of replay.events()) {
+      if (event.type === 'ClientTeamSnapshot' && event.data.orgId === selfId) {
+        assert.deepEqual(JSON.parse(JSON.stringify(event.data)), revoked.data);
+      }
+    }
+    const seatRequests = await Promise.all(
+      Array.from({ length: 3 }, (_, index) => request('POST', invite, selfToken, { ...technician, email: email('extra-' + index) })),
+    );
+    assert.deepEqual(seatRequests.map(({ status }) => status).sort(), [201, 201, 409]);
+    assert.equal((await seatRequests.find(({ status }) => status === 409)?.json() as { code: string }).code, 'CLIENT_TECHNICIAN_LIMIT_REACHED');
 
     const initial = await findEvent('UserInvited', dispatcherEmail);
     assert.equal(initial.version, 1);
