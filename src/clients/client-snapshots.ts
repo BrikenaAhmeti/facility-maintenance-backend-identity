@@ -10,11 +10,23 @@ import {
   registrationRequests,
   users,
   type Organization,
+  type User,
 } from '../database/identity-schema';
+import { cities } from '../database/plan-catalog-schema';
 import { readPlan } from '../plans/plan-store';
 import { readRegistrationQuote } from '../registration/registration-quote';
 import { siteAddressKey } from '../site-address';
-import type { ClientAccessSnapshot, ClientPlanSnapshot } from './client-snapshot-types';
+import { platformTeamMember, teamMember } from '../users/team-member';
+import type {
+  ClientAccessSnapshot,
+  ClientPlanSnapshot,
+  ClientTeamSnapshot,
+} from './client-snapshot-types';
+
+function cityKey(city: string) {
+  return city.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '-').replace(/^-|-$/g, '');
+}
 
 export async function readClientSnapshots(
   transaction: AccountTransaction,
@@ -49,11 +61,15 @@ export async function readClientSnapshots(
 
   const members = await transaction
     .select({
-      userId: users.id,
+      id: users.id,
+      organizationId: users.organizationId,
       role: users.role,
       status: users.status,
       skills: users.skills,
       unitIds: users.unitIds,
+      cityCodes: users.cityCodes,
+      allSkills: users.allSkills,
+      manageMaintenance: users.manageMaintenance,
     })
     .from(users)
     .where(eq(users.organizationId, client.id))
@@ -64,7 +80,14 @@ export async function readClientSnapshots(
     active,
     manualHold: client.status === 'suspended',
     billingSuspendedAt: client.billingSuspendedAt?.toISOString() ?? null,
-    members: members.map((member) => ({ ...member, active: active && member.status === 'active' })),
+    members: members.map(({ id, role, status, skills, unitIds }) => ({
+      userId: id,
+      role,
+      status,
+      skills,
+      unitIds,
+      active: active && status === 'active',
+    })),
   };
   const plan = subscription ? await readPlan(transaction, subscription.planVersionId) : null;
   const accepted = subscription
@@ -90,6 +113,20 @@ export async function readClientSnapshots(
       addOns: quoteSite?.extras.map(({ code, quantity }) => ({ code, quantity })) ?? [],
     };
   });
+  const cityCatalog = sites.length ? await transaction.select().from(cities) : [];
+  const team: ClientTeamSnapshot = {
+    orgId: client.id,
+    membershipRevision,
+    mode: client.maintenanceMode,
+    active,
+    members: members.map((member) => teamMember(member, client.maintenanceMode, active)),
+    siteCities: sites.map(({ ref, city }) => {
+      const key = cityKey(city);
+      const matches = cityCatalog.filter(({ code, nameEn, nameSq }) =>
+        code === key || cityKey(nameEn) === key || cityKey(nameSq) === key);
+      return { ref, cityCode: matches.length > 1 ? null : (matches[0]?.code ?? (key || null)) };
+    }),
+  };
   const entitlement: ClientPlanSnapshot = {
     ...shared,
     subscriptionId: subscription?.id ?? null,
@@ -106,7 +143,7 @@ export async function readClientSnapshots(
     limits: plan?.limits ?? null,
     hours: plan?.serviceHours ?? [],
   };
-  return { access, entitlement };
+  return { access, entitlement, team };
 }
 
 export async function queueClientSnapshots(
@@ -127,12 +164,36 @@ export async function queueClientSnapshots(
     .select()
     .from(organizations)
     .where(eq(organizations.id, orgId));
-  const { access, entitlement } = await readClientSnapshots(transaction, client, version.revision);
+  const { access, entitlement, team } = await readClientSnapshots(
+    transaction,
+    client,
+    version.revision,
+  );
   await transaction.insert(identityEvents).values([
     { occurredAt: now, event: { type: 'ClientAccessSnapshot', data: access } },
     { occurredAt: now, event: { type: 'ClientPlanSnapshot', data: entitlement } },
+    { occurredAt: now, event: { type: 'ClientTeamSnapshot', data: team } },
   ]);
   return access.active;
+}
+
+export async function queueUserMembership(
+  transaction: AccountTransaction,
+  user: User,
+  now = new Date(),
+) {
+  if (user.organizationId) return queueClientSnapshots(transaction, user.organizationId, now);
+
+  const [updated] = await transaction
+    .update(users)
+    .set({ teamRevision: sql`${users.teamRevision} + 1` })
+    .where(eq(users.id, user.id))
+    .returning({ revision: users.teamRevision });
+  await transaction.insert(identityEvents).values({
+    occurredAt: now,
+    event: { type: 'PlatformTeamMemberSnapshot', data: platformTeamMember(user, updated.revision) },
+  });
+  return true;
 }
 
 export async function queueMemberAccess(

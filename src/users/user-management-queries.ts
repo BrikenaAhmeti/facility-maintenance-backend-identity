@@ -5,7 +5,7 @@ import { userRecord, type UserRecord } from '../auth/account-store';
 import { Database } from '../database/database';
 import { users } from '../database/identity-schema';
 import { pageResult, searchPattern, type Page } from '../pagination';
-import { requireUserAccess, userReaders } from './user-management-access';
+import { requireTeamAccess, userReaders } from './user-management-access';
 import type { ListUsersDto } from './user-management-dto';
 
 export class ListUsersQuery extends Query<Page<UserRecord>> {
@@ -24,7 +24,7 @@ export class ListUsersHandler implements IQueryHandler<ListUsersQuery> {
   execute({ actorId, filters: { role, status, search, orgId, page, pageSize } }: ListUsersQuery) {
     return this.database.client.transaction(
       async (transaction) => {
-        const { actor } = await requireUserAccess(transaction, actorId, userReaders, false);
+        const { actor } = await requireTeamAccess(transaction, actorId, userReaders, false);
         if (actor.organizationId && orgId) {
           throw new ForbiddenException('Organization filters require a platform account');
         }

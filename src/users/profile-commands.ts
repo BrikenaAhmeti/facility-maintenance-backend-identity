@@ -19,8 +19,9 @@ import {
 import { AuthRateLimit } from '../auth/auth-rate-limit';
 import { hashPassword, verifyPassword } from '../auth/password-hash';
 import { Database } from '../database/database';
-import { identityEvents, users, type UserState } from '../database/identity-schema';
+import { identityEvents, users, type Organization, type User } from '../database/identity-schema';
 import type { UpdateProfileDto } from './profile-dto';
+import { teamPermissions } from './team-member';
 
 async function activeProfile(transaction: AccountTransaction, userId: string, lock: boolean) {
   if (!isUUID(userId)) throw new UnauthorizedException('Invalid account');
@@ -31,11 +32,17 @@ async function activeProfile(transaction: AccountTransaction, userId: string, lo
     : (await transaction.select().from(users).where(where))[0];
   if (!user) throw new UnauthorizedException('Invalid account');
 
-  await requireActiveUser(transaction, user);
-  return user;
+  const { mode } = await requireActiveUser(transaction, user);
+  return { user, mode };
 }
 
-export class GetProfileQuery extends Query<UserState> {
+function profileRecord(user: User, mode: Organization['maintenanceMode'] | null) {
+  return { ...userState(user), mode, permissions: teamPermissions(user, mode) };
+}
+
+type Profile = ReturnType<typeof profileRecord>;
+
+export class GetProfileQuery extends Query<Profile> {
   constructor(readonly userId: string) {
     super();
   }
@@ -46,13 +53,14 @@ export class GetProfileHandler implements IQueryHandler<GetProfileQuery> {
   constructor(private readonly database: Database) {}
 
   execute({ userId }: GetProfileQuery) {
-    return this.database.client.transaction(async (transaction) =>
-      userState(await activeProfile(transaction, userId, false)),
-    );
+    return this.database.client.transaction(async (transaction) => {
+      const { user, mode } = await activeProfile(transaction, userId, false);
+      return profileRecord(user, mode);
+    });
   }
 }
 
-export class UpdateProfileCommand extends Command<UserState> {
+export class UpdateProfileCommand extends Command<Profile> {
   constructor(
     readonly userId: string,
     readonly changes: UpdateProfileDto,
@@ -67,13 +75,13 @@ export class UpdateProfileHandler implements ICommandHandler<UpdateProfileComman
 
   execute({ userId, changes: { fullName, phone, language } }: UpdateProfileCommand) {
     return this.database.client.transaction(async (transaction) => {
-      const user = await activeProfile(transaction, userId, true);
+      const { user, mode } = await activeProfile(transaction, userId, true);
       if (
         (fullName === undefined || fullName === user.fullName) &&
         (phone === undefined || phone === user.phone) &&
         (language === undefined || language === user.language)
       ) {
-        return userState(user);
+        return profileRecord(user, mode);
       }
 
       const [updated] = await transaction
@@ -86,7 +94,7 @@ export class UpdateProfileHandler implements ICommandHandler<UpdateProfileComman
         occurredAt: new Date(),
         event: { type: 'UserUpdated', data: state },
       });
-      return state;
+      return profileRecord(updated, mode);
     });
   }
 }
@@ -111,7 +119,7 @@ export class ChangePasswordHandler implements ICommandHandler<ChangePasswordComm
   async execute({ userId, currentPassword, newPassword }: ChangePasswordCommand) {
     await this.rateLimit.enforcePasswordChange(userId);
     await this.database.client.transaction(async (transaction) => {
-      const user = await activeProfile(transaction, userId, true);
+      const { user } = await activeProfile(transaction, userId, true);
       if (!(await verifyPassword(currentPassword, user.passwordHash))) {
         throw new BadRequestException({
           code: 'AUTH_INVALID_PASSWORD',

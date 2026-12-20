@@ -3,7 +3,7 @@ import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Database } from '../database/database';
-import { queueClientSnapshots } from '../clients/client-snapshots';
+import { queueUserMembership } from '../clients/client-snapshots';
 import {
   identityEvents,
   invitations,
@@ -68,7 +68,8 @@ export class ActivateHandler implements ICommandHandler<ActivateCommand> {
     await this.database.client.transaction(async (transaction) => {
       const user = await lockUser(transaction, eq(users.id, invitation.userId));
       if (user?.status !== 'invited') throw invalidInvitation();
-      await requireActiveOrganization(transaction, user.organizationId);
+      const { mode } = await requireActiveOrganization(transaction, user.organizationId);
+      if (user.role === 'client_technician' && mode !== 'self') throw invalidInvitation();
 
       const now = new Date();
       const [used] = await transaction
@@ -94,7 +95,7 @@ export class ActivateHandler implements ICommandHandler<ActivateCommand> {
         occurredAt: new Date(),
         event: { type: 'UserActivated', data: userState(activated) },
       });
-      await queueClientSnapshots(transaction, activated.organizationId, now);
+      await queueUserMembership(transaction, activated, now);
     });
   }
 }

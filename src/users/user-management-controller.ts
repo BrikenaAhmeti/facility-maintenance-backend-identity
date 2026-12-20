@@ -15,16 +15,18 @@ import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { RecordCashPermissionDto } from '../billing/billing-dto';
 import { SetCashPermissionCommand } from '../billing/cash-recording';
 import { CurrentUser, Roles, type AuthenticatedUser } from '../shared/auth-decorators';
-import { userManagers, userReaders } from './user-management-access';
+import { userInviters, userManagers, userReaders } from './user-management-access';
 import {
   InviteUserCommand,
   ResendInvitationCommand,
+  SetManageMaintenanceCommand,
   UpdateUserCommand,
   UpdateUserStatusCommand,
 } from './user-management-commands';
 import {
   InviteUserDto,
   ListUsersDto,
+  ManageMaintenancePermissionDto,
   UpdateUserDto,
   UpdateUserStatusDto,
 } from './user-management-dto';
@@ -39,6 +41,7 @@ export class UserManagementController {
   ) {}
 
   @Post('invitations')
+  @Roles(...userInviters)
   @Header('Cache-Control', 'no-store')
   invite(@CurrentUser() { sub }: AuthenticatedUser, @Body() body: InviteUserDto) {
     return this.commands.execute(new InviteUserCommand(sub, body));
@@ -82,7 +85,19 @@ export class UserManagementController {
     return this.commands.execute(new SetCashPermissionCommand(sub, id, granted));
   }
 
+  @Patch(':id/permissions/manage-maintenance')
+  @Roles('client_admin')
+  @Header('Cache-Control', 'no-store')
+  setManageMaintenance(
+    @CurrentUser() { sub }: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() { granted }: ManageMaintenancePermissionDto,
+  ) {
+    return this.commands.execute(new SetManageMaintenanceCommand(sub, id, granted));
+  }
+
   @Post(':id/resend-invitation')
+  @Roles(...userInviters)
   @HttpCode(HttpStatus.NO_CONTENT)
   async resend(@CurrentUser() { sub }: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     await this.commands.execute(new ResendInvitationCommand(sub, id));

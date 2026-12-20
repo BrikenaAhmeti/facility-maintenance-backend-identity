@@ -68,6 +68,7 @@ import { ProfileController } from './users/profile-controller';
 import {
   InviteUserHandler,
   ResendInvitationHandler,
+  SetManageMaintenanceHandler,
   UpdateUserHandler,
   UpdateUserStatusHandler,
 } from './users/user-management-commands';
@@ -119,6 +120,7 @@ import { ListUsersHandler } from './users/user-management-queries';
     UpdateUserHandler,
     UpdateUserStatusHandler,
     ResendInvitationHandler,
+    SetManageMaintenanceHandler,
     CreateClientHandler,
     UpdateClientHandler,
     ListClientsHandler,

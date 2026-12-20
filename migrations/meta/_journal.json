@@ -85,6 +85,13 @@
       "when": 1797719686216,
       "tag": "0011_renewal-grace",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797765919532,
+      "tag": "0012_team-membership",
+      "breakpoints": true
     }
   ]
 }

@@ -18,13 +18,19 @@ import {
   queueUserInvitation,
 } from '../auth/invitation-store';
 import { Database } from '../database/database';
-import { queueClientSnapshots } from '../clients/client-snapshots';
+import { queueUserMembership } from '../clients/client-snapshots';
 import { identityEvents, users, type User } from '../database/identity-schema';
-import { requireUserAccess, userManagers } from './user-management-access';
+import { requireTechnicianSeat } from './technician-seats';
+import { requireTeamAccess, userInviters, userManagers } from './user-management-access';
 import type { InviteUserDto, UpdateUserDto } from './user-management-dto';
 
-async function lockManagedUser(transaction: AccountTransaction, actorId: string, userId: string) {
-  const { actor } = await requireUserAccess(transaction, actorId, userManagers);
+async function lockManagedUser(
+  transaction: AccountTransaction,
+  actorId: string,
+  userId: string,
+  roles: readonly User['role'][] = userManagers,
+) {
+  const { actor, mode } = await requireTeamAccess(transaction, actorId, roles);
   const scope = actor.organizationId
     ? and(
         eq(users.organizationId, actor.organizationId),
@@ -37,7 +43,7 @@ async function lockManagedUser(transaction: AccountTransaction, actorId: string,
     .where(and(eq(users.id, userId), scope))
     .for('update');
   if (!user) throw new NotFoundException('User not found');
-  return user;
+  return { user, mode };
 }
 
 async function sendInvitation(
@@ -66,23 +72,27 @@ export class InviteUserHandler implements ICommandHandler<InviteUserCommand> {
     private readonly keys: AuthKeys,
   ) {}
 
-  execute({ actorId, invitation: { email, fullName, phone, role, language } }: InviteUserCommand) {
+  execute({ actorId, invitation }: InviteUserCommand) {
     return this.database.client.transaction(async (transaction) => {
-      const { actor, mode } = await requireUserAccess(transaction, actorId, userManagers);
+      const { actor, mode } = await requireTeamAccess(transaction, actorId, userInviters);
+      const { role } = invitation;
       const allowed = actor.organizationId
         ? role === 'client_user' || (role === 'client_technician' && mode === 'self')
         : role === 'dispatcher' || role === 'our_technician';
       if (!allowed) throw new ForbiddenException('Cannot invite a user with this role');
+      if (actor.organizationId && role === 'client_technician') {
+        await requireTechnicianSeat(transaction, actor.organizationId);
+      }
 
       const [user] = await transaction
         .insert(users)
-        .values({ email, fullName, phone, role, language, organizationId: actor.organizationId })
+        .values({ ...invitation, organizationId: actor.organizationId })
         .onConflictDoNothing()
         .returning();
       if (!user) throw emailInUse();
 
       await sendInvitation(transaction, this.keys, user, new Date());
-      await queueClientSnapshots(transaction, user.organizationId);
+      await queueUserMembership(transaction, user);
       return userRecord(user);
     });
   }
@@ -102,17 +112,18 @@ export class UpdateUserCommand extends Command<UserRecord> {
 export class UpdateUserHandler implements ICommandHandler<UpdateUserCommand> {
   constructor(private readonly database: Database) {}
 
-  execute({ actorId, userId, changes: { skills, unitIds } }: UpdateUserCommand) {
+  execute({ actorId, userId, changes: { skills, unitIds, cityCodes, allSkills } }: UpdateUserCommand) {
     return this.database.client.transaction(async (transaction) => {
-      const user = await lockManagedUser(transaction, actorId, userId);
-      if (skills === undefined && unitIds === undefined) return userRecord(user);
+      const { user } = await lockManagedUser(transaction, actorId, userId);
+      const changes = { skills, unitIds, cityCodes, allSkills };
+      if (Object.values(changes).every((value) => value === undefined)) return userRecord(user);
 
       const [updated] = await transaction
         .update(users)
-        .set({ skills, unitIds })
+        .set(changes)
         .where(eq(users.id, user.id))
         .returning();
-      const active = await queueClientSnapshots(transaction, updated.organizationId);
+      const active = await queueUserMembership(transaction, updated);
       await transaction.insert(identityEvents).values({
         event: { type: 'UserUpdated', data: userState(updated, active) },
       });
@@ -137,7 +148,7 @@ export class UpdateUserStatusHandler implements ICommandHandler<UpdateUserStatus
 
   execute({ actorId, userId, status }: UpdateUserStatusCommand) {
     return this.database.client.transaction(async (transaction) => {
-      const user = await lockManagedUser(transaction, actorId, userId);
+      const { user } = await lockManagedUser(transaction, actorId, userId);
       if (user.status === status) return userRecord(user);
       if (
         (status === 'active' && (user.status === 'invited' || !user.passwordHash)) ||
@@ -148,11 +159,14 @@ export class UpdateUserStatusHandler implements ICommandHandler<UpdateUserStatus
           message: 'Status does not match the account activation state',
         });
       }
+      if (user.organizationId && user.role === 'client_technician' && status !== 'deactivated') {
+        await requireTechnicianSeat(transaction, user.organizationId);
+      }
 
       const now = new Date();
       const [updated] = await transaction
         .update(users)
-        .set({ status })
+        .set({ status, manageMaintenance: status === 'deactivated' ? false : undefined })
         .where(eq(users.id, user.id))
         .returning();
       if (status === 'deactivated') {
@@ -160,7 +174,7 @@ export class UpdateUserStatusHandler implements ICommandHandler<UpdateUserStatus
         await invalidatePasswordResets(transaction, user.id, now);
         await invalidateInvitations(transaction, user.id, now);
       }
-      const active = await queueClientSnapshots(transaction, updated.organizationId, now);
+      const active = await queueUserMembership(transaction, updated, now);
       await transaction.insert(identityEvents).values({
         occurredAt: now,
         event: {
@@ -168,6 +182,42 @@ export class UpdateUserStatusHandler implements ICommandHandler<UpdateUserStatus
           data: userState(updated, active),
         },
       });
+      return userRecord(updated);
+    });
+  }
+}
+
+export class SetManageMaintenanceCommand extends Command<UserRecord> {
+  constructor(
+    readonly actorId: string,
+    readonly userId: string,
+    readonly granted: boolean,
+  ) {
+    super();
+  }
+}
+
+@CommandHandler(SetManageMaintenanceCommand)
+export class SetManageMaintenanceHandler implements ICommandHandler<SetManageMaintenanceCommand> {
+  constructor(private readonly database: Database) {}
+
+  execute({ actorId, userId, granted }: SetManageMaintenanceCommand) {
+    return this.database.client.transaction(async (transaction) => {
+      const { user, mode } = await lockManagedUser(transaction, actorId, userId, ['client_admin']);
+      if (user.role !== 'client_technician' || (granted && (mode !== 'self' || user.status !== 'active'))) {
+        throw new ForbiddenException({
+          code: 'MANAGE_MAINTENANCE_NOT_ALLOWED',
+          message: 'Only active technicians in self-managed organizations may supervise maintenance',
+        });
+      }
+      if (user.manageMaintenance === granted) return userRecord(user);
+
+      const [updated] = await transaction
+        .update(users)
+        .set({ manageMaintenance: granted })
+        .where(eq(users.id, userId))
+        .returning();
+      await queueUserMembership(transaction, updated);
       return userRecord(updated);
     });
   }
@@ -191,7 +241,7 @@ export class ResendInvitationHandler implements ICommandHandler<ResendInvitation
 
   execute({ actorId, userId }: ResendInvitationCommand) {
     return this.database.client.transaction(async (transaction) => {
-      const user = await lockManagedUser(transaction, actorId, userId);
+      const { user } = await lockManagedUser(transaction, actorId, userId, userInviters);
       if (user.status !== 'invited') {
         throw new ConflictException({
           code: 'USER_NOT_INVITED',

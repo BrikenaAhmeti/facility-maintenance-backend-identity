@@ -7,6 +7,7 @@ import type {
 } from '../database/plan-catalog-schema';
 import type { Organization, RegistrationSite, User } from '../database/identity-schema';
 import type { Subscription } from '../database/checkout-schema';
+import type { TeamMember } from '../users/team-member';
 
 type WithoutVersion<T> = Omit<T, 'planVersionId'>;
 type SiteExtra = Pick<QuoteExtra, 'code' | 'quantity'>;
@@ -34,6 +35,12 @@ export type ClientAccessSnapshot = ClientSnapshot & {
     userId: string;
     active: boolean;
   })[];
+};
+
+export type ClientTeamSnapshot = Pick<ClientSnapshot, 'orgId' | 'membershipRevision' | 'mode'> & {
+  active: boolean;
+  members: TeamMember[];
+  siteCities: { ref: string; cityCode: string | null }[];
 };
 
 export type ClientPlanSnapshot = ClientSnapshot & {

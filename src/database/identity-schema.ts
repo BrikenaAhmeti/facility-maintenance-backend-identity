@@ -1,6 +1,12 @@
 import { sql } from 'drizzle-orm';
-import type { ClientAccessSnapshot, ClientPlanSnapshot } from '../clients/client-snapshot-types';
+import type {
+  ClientAccessSnapshot,
+  ClientPlanSnapshot,
+  ClientTeamSnapshot,
+} from '../clients/client-snapshot-types';
+import type { PlatformTeamMemberSnapshot } from '../users/team-member';
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -94,6 +100,10 @@ export const users = pgTable(
     status: userStatus('status').default('invited').notNull(),
     language: userLanguage('language').default('en').notNull(),
     skills: text('skills').array().default([]).notNull(),
+    cityCodes: text('city_codes').array().default([]).notNull(),
+    allSkills: boolean('all_skills').default(false).notNull(),
+    manageMaintenance: boolean('manage_maintenance').default(false).notNull(),
+    teamRevision: integer('team_revision').default(0).notNull(),
     unitIds: text('unit_ids').array().default([]).notNull(),
     createdAt: dateTime('created_at').defaultNow().notNull(),
   },
@@ -107,6 +117,10 @@ export const users = pgTable(
     check(
       'users_active_password_check',
       sql`${table.status} <> 'active' or ${table.passwordHash} is not null`,
+    ),
+    check(
+      'users_manage_maintenance_check',
+      sql`not ${table.manageMaintenance} or (${table.role} = 'client_technician' and ${table.status} = 'active')`,
     ),
   ],
 );
@@ -247,6 +261,8 @@ export type IdentityEvent =
   | { type: 'ClientUpdated' | 'ClientModeChanged'; data: ClientState }
   | { type: 'ClientAccessSnapshot'; data: ClientAccessSnapshot }
   | { type: 'ClientPlanSnapshot'; data: ClientPlanSnapshot }
+  | { type: 'ClientTeamSnapshot'; data: ClientTeamSnapshot }
+  | { type: 'PlatformTeamMemberSnapshot'; data: PlatformTeamMemberSnapshot }
   | {
       type: 'UserInvited';
       data: Pick<User, 'email' | 'language'> & { invitationId: string };

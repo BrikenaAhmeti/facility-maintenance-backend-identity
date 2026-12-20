@@ -13,7 +13,7 @@ import {
   type UserState,
 } from '../database/identity-schema';
 
-export type AccountTransaction = Pick<Database['client'], 'select' | 'insert' | 'update'>;
+export type AccountTransaction = Pick<Database['client'], 'select' | 'insert' | 'update' | 'execute'>;
 
 export function emailInUse() {
   return new ConflictException({ code: 'EMAIL_IN_USE', message: 'Email is already in use' });
@@ -53,7 +53,14 @@ export function userState(user: Omit<User, 'passwordHash'>, organizationActive =
 }
 
 export function userRecord(user: User) {
-  return { ...userState(user), status: user.status, createdAt: user.createdAt };
+  return {
+    ...userState(user),
+    status: user.status,
+    cityCodes: user.cityCodes,
+    allSkills: user.allSkills,
+    manageMaintenance: user.manageMaintenance,
+    createdAt: user.createdAt,
+  };
 }
 
 export type UserRecord = ReturnType<typeof userRecord>;

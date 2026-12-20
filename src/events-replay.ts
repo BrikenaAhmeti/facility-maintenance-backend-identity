@@ -10,6 +10,7 @@ import { Database } from './database/database';
 import { clientAccessRevisions, organizations, users } from './database/identity-schema';
 import { EventReplay, replayEvents } from './shared/event-replay';
 import { SharedModule } from './shared/shared-module';
+import { platformTeamMember } from './users/team-member';
 
 @Injectable()
 export class IdentityReplay extends EventReplay {
@@ -52,10 +53,18 @@ export class IdentityReplay extends EventReplay {
           !account.organizationId || activeOrganizations.has(account.organizationId),
         ),
       } as const;
+      if (!account.organizationId) {
+        yield {
+          type: 'PlatformTeamMemberSnapshot',
+          version: 1,
+          data: platformTeamMember(account, account.teamRevision),
+        } as const;
+      }
     }
-    for (const { access, entitlement } of snapshots) {
+    for (const { access, entitlement, team } of snapshots) {
       yield { type: 'ClientAccessSnapshot', version: 1, data: access } as const;
       yield { type: 'ClientPlanSnapshot', version: 1, data: entitlement } as const;
+      yield { type: 'ClientTeamSnapshot', version: 1, data: team } as const;
     }
   }
 }
