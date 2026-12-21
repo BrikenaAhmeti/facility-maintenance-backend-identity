@@ -8,6 +8,7 @@ import {
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { queueAudit } from '../audit/audit-record';
 import { emailInUse, type AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
 import {
@@ -262,6 +263,15 @@ export class VerifyRegistrationHandler implements ICommandHandler<VerifyRegistra
         .update(emailVerifications)
         .set({ usedAt: now })
         .where(eq(emailVerifications.id, verification.id));
+      await queueAudit(
+        transaction,
+        {
+          action: 'registration.verify',
+          target: { type: 'registration', id },
+          changedFields: renewing ? [] : ['status'],
+        },
+        now,
+      );
       if (renewing) return issueCheckoutCredential(transaction, id, now);
 
       const payable = await supportsCheckout(transaction, request);

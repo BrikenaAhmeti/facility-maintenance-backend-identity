@@ -13,6 +13,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import { Audited } from '../audit/audit-http';
 import { CurrentUser, Public, Roles, type AuthenticatedUser } from '../shared/auth-decorators';
 import {
   ResendVerificationCommand,
@@ -56,6 +57,7 @@ export class RegistrationController {
 
   @Public()
   @Post(':id/verify')
+  @Audited('registration.verify', 'registration')
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   verify(@Param('id', ParseUUIDPipe) id: string, @Body() { code }: VerifyRegistrationDto) {
@@ -71,18 +73,21 @@ export class RegistrationController {
   }
 
   @Get()
+  @Audited('registration.list', 'registration', 'list')
   @Header('Cache-Control', 'no-store')
   list(@Query() query: ListRegistrationsDto) {
     return this.queries.execute(new ListRegistrationsQuery(query));
   }
 
   @Get(':id')
+  @Audited('registration.read', 'registration', 'record')
   @Header('Cache-Control', 'no-store')
   details(@Param('id', ParseUUIDPipe) id: string) {
     return this.queries.execute(new GetRegistrationQuery(id));
   }
 
   @Patch(':id')
+  @Audited('registration.review', 'registration')
   @Header('Cache-Control', 'no-store')
   review(
     @Param('id', ParseUUIDPipe) id: string,

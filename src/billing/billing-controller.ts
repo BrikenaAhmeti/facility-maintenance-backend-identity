@@ -12,6 +12,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import { Audited } from '../audit/audit-http';
 import { CurrentUser, Roles, type AuthenticatedUser } from '../shared/auth-decorators';
 import { billingRoles, cashRoles } from './billing-access';
 import {
@@ -42,12 +43,14 @@ export class SubscriptionController {
   ) {}
 
   @Get(':id')
+  @Audited('billing.read_subscription', 'subscription', 'record')
   @Header('Cache-Control', 'no-store')
   get(@CurrentUser() { sub }: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.queries.execute(new GetSubscriptionQuery(sub, id));
   }
 
   @Post(':id/changes/quote')
+  @Audited('billing.quote_plan_change', 'subscription')
   @Header('Cache-Control', 'no-store')
   quoteChange(
     @CurrentUser() { sub }: AuthenticatedUser,
@@ -58,6 +61,7 @@ export class SubscriptionController {
   }
 
   @Post(':id/changes/:changeId/accept')
+  @Audited('billing.accept_plan_change', 'subscription')
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   acceptChange(
@@ -69,6 +73,7 @@ export class SubscriptionController {
   }
 
   @Get(':id/changes/:changeId')
+  @Audited('billing.read_plan_change', 'plan_change')
   @Header('Cache-Control', 'no-store')
   change(
     @CurrentUser() { sub }: AuthenticatedUser,
@@ -99,6 +104,7 @@ export class SubscriptionController {
   }
 
   @Post(':id/cash/preview')
+  @Audited('billing.preview_cash', 'subscription')
   @Roles(...cashRoles)
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
@@ -111,6 +117,7 @@ export class SubscriptionController {
   }
 
   @Post(':id/cash')
+  @Audited('billing.record_cash', 'subscription')
   @Roles(...cashRoles)
   @Header('Cache-Control', 'no-store')
   recordCash(
@@ -131,21 +138,24 @@ export class InvoiceController {
   ) {}
 
   @Get()
+  @Audited('billing.list_invoices', 'invoice', 'list')
   @Header('Cache-Control', 'no-store')
   list(@CurrentUser() { sub }: AuthenticatedUser, @Query() filters: InvoiceFiltersDto) {
     return this.queries.execute(new ListInvoicesQuery(sub, filters));
   }
 
   @Get(':id')
+  @Audited('billing.read_invoice', 'invoice', 'record')
   @Header('Cache-Control', 'no-store')
   get(@CurrentUser() { sub }: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.queries.execute(new GetInvoiceQuery(sub, id));
   }
 
   @Get(':id/receipt.pdf')
+  @Audited('billing.read_receipt', 'invoice')
   @Header('Cache-Control', 'no-store')
   async receipt(@CurrentUser() { sub }: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
-    const invoice = await this.queries.execute(new GetInvoiceQuery(sub, id));
+    const invoice = await this.queries.execute(new GetInvoiceQuery(sub, id, true));
     const receipt = await receiptPdf(invoice);
     return new StreamableFile(receipt.data, {
       type: 'application/pdf',
@@ -165,6 +175,7 @@ export class InvoiceController {
   }
 
   @Post(':id/cash-corrections')
+  @Audited('billing.correct_cash', 'invoice')
   @Roles(...cashRoles)
   @Header('Cache-Control', 'no-store')
   correctCash(

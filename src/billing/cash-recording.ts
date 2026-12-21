@@ -9,6 +9,7 @@ import {
 } from '@nestjs/cqrs';
 import { eq, sql, sum } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { queueAudit } from '../audit/audit-record';
 import type { AccountTransaction } from '../auth/account-store';
 import { preparePaymentAttempt } from '../checkout/checkout-store';
 import { PaymentSettlement } from '../checkout/payment-settlement';
@@ -16,6 +17,8 @@ import {
   cashCorrections,
   cashPayments,
   cashRecordingPermissions,
+  invoices,
+  subscriptions,
   type CashCorrection,
 } from '../database/checkout-schema';
 import { Database } from '../database/database';
@@ -115,6 +118,12 @@ export class PreviewCashHandler implements IQueryHandler<PreviewCashQuery> {
       const account = await lockBillingAccount(transaction, subscriptionId);
       const collectedOn = input.collectedOn ?? calendarDate(new Date());
       const { preview } = await cashTerms(transaction, account, input.periods, collectedOn);
+      await queueAudit(transaction, {
+        actor: actorId,
+        clientId: account.subscription.organizationId,
+        action: 'billing.preview_cash',
+        target: { type: 'subscription', id: subscriptionId },
+      });
       return preview;
     });
   }
@@ -212,6 +221,17 @@ export class RecordCashHandler implements ICommandHandler<RecordCashCommand> {
         .onConflictDoNothing()
         .returning({ reference: cashPayments.reference });
       if (!recorded) throw referenceInUse();
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          clientId: paid.organizationId,
+          action: 'billing.record_cash',
+          target: { type: 'invoice', id: invoice.id },
+          changedFields: ['status', 'cashPayment', 'paidThrough'],
+        },
+        now,
+      );
       return {
         ...preview,
         invoiceId: invoice.id,
@@ -240,10 +260,15 @@ export class CorrectCashHandler implements ICommandHandler<CorrectCashCommand> {
     return this.database.client.transaction(async (transaction) => {
       await requireCashAccess(transaction, actorId);
       const [payment] = await transaction
-        .select({ amountCents: cashPayments.amountCents })
+        .select({
+          amountCents: cashPayments.amountCents,
+          organizationId: subscriptions.organizationId,
+        })
         .from(cashPayments)
+        .innerJoin(invoices, eq(invoices.id, cashPayments.invoiceId))
+        .innerJoin(subscriptions, eq(subscriptions.id, invoices.subscriptionId))
         .where(eq(cashPayments.invoiceId, invoiceId))
-        .for('update');
+        .for('update', { of: cashPayments });
       if (!payment) throw new NotFoundException('Cash payment not found');
 
       const [{ total }] = await transaction
@@ -261,6 +286,13 @@ export class CorrectCashHandler implements ICommandHandler<CorrectCashCommand> {
         .insert(cashCorrections)
         .values({ ...input, invoiceId, recordedBy: actorId })
         .returning();
+      await queueAudit(transaction, {
+        actor: actorId,
+        clientId: payment.organizationId,
+        action: input.deltaCents < 0 ? 'billing.reverse_cash' : 'billing.correct_cash',
+        target: { type: 'invoice', id: invoiceId },
+        changedFields: ['cashCorrections'],
+      });
       return entry;
     });
   }
@@ -303,6 +335,16 @@ export class SetCashPermissionHandler implements ICommandHandler<SetCashPermissi
         .values({ userId, ...audit })
         .onConflictDoUpdate({ target: cashRecordingPermissions.userId, set: audit })
         .returning();
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          action: 'user.record_cash_permission',
+          target: { type: 'user', id: userId },
+          changedFields: ['recordCash'],
+        },
+        audit.changedAt,
+      );
       return permission;
     });
   }

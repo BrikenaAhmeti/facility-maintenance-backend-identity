@@ -1,3 +1,4 @@
+import { queueAudit } from '../audit/audit-record';
 import type { AccountTransaction } from '../auth/account-store';
 import type { AuthKeys } from '../auth/auth-keys';
 import { createClient } from '../clients/client-store';
@@ -44,5 +45,16 @@ export async function createRegistrationClient(
       },
     },
   });
+  await queueAudit(
+    transaction,
+    {
+      actor: request.reviewedBy ?? undefined,
+      clientId: client.id,
+      action: 'user.invite',
+      target: { type: 'user', id: admin.id },
+      changedFields: ['role', 'status'],
+    },
+    now,
+  );
   return created;
 }

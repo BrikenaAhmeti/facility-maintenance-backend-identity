@@ -96,6 +96,7 @@ test(
     process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
     process.env.DATABASE_URL = url.href;
     process.env.CORS_ORIGIN = 'https://frontend.example.test';
+    process.env.API_RATE_LIMIT_PER_MINUTE = '1000';
     process.env.REDIS_URL ??= 'redis://127.0.0.1:1';
     process.env.RABBITMQ_URL ??= 'amqp://127.0.0.1:1';
 
@@ -478,7 +479,7 @@ test(
           const event = published.find(
             ({ type: actual, data }) =>
               actual === type &&
-              (data.registrationRequestId === id || data.orgId === id) &&
+              (data.registrationRequestId === id || data.orgId === id || data.clientId === id) &&
               matches(data),
           );
           if (event) return event;
@@ -741,8 +742,8 @@ test(
             })
             .returning();
 
-          async function tokenFor(userId: string, role: string) {
-            return new SignJWT({ roles: [role] })
+          async function tokenFor(userId: string, role: string, orgId: string | null = null) {
+            return new SignJWT({ roles: [role], orgId })
               .setProtectedHeader({ alg: 'RS256' })
               .setSubject(userId)
               .setExpirationTime('5m')
@@ -790,7 +791,11 @@ test(
               ).status,
               204,
             );
-            return { token: await tokenFor(userId, 'client_admin'), organizationId };
+            return {
+              token: await tokenFor(userId, 'client_admin', organizationId),
+              organizationId,
+              userId,
+            };
           }
 
           const cashierToken = await tokenFor(cashier.id, 'dispatcher');
@@ -941,6 +946,26 @@ test(
               .toString(),
             '%PDF-',
           );
+
+          for (const [action, actor] of [
+            ['billing.record_cash', cashier.id],
+            ['billing.reverse_cash', cashier.id],
+            ['billing.read_receipt', client.userId],
+          ]) {
+            const audit = await publishedEvent(
+              'AuditRecorded',
+              client.organizationId,
+              (data) =>
+                data.action === action &&
+                isRecord(data.target) &&
+                data.target.id === payment.invoiceId,
+            );
+            assert.equal(audit.version, 1);
+            assert.equal(audit.data.actor, actor);
+            assert.equal(audit.data.outcome, 'succeeded');
+            const serialized = JSON.stringify(audit.data);
+            assert.doesNotMatch(serialized, /CASH-222|Corrected counted cash|"amountCents":22200/);
+          }
 
           const annual = await createPending('annual-renewal@example.test', 'annual');
           const annualPath = '/subscriptions/' + annual.subscriptionId;

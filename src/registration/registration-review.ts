@@ -8,6 +8,7 @@ import {
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { isUUID } from 'class-validator';
 import { and, eq } from 'drizzle-orm';
+import { queueAudit } from '../audit/audit-record';
 import { AuthKeys } from '../auth/auth-keys';
 import { registrationQuotes } from '../database/checkout-schema';
 import { Database } from '../database/database';
@@ -144,6 +145,16 @@ export class ReviewRegistrationHandler implements ICommandHandler<ReviewRegistra
           previous && this.keys.verificationCode(previous.id),
         );
       }
+      await queueAudit(
+        transaction,
+        {
+          actor: reviewer.id,
+          action: 'registration.review',
+          target: { type: 'registration', id },
+          changedFields: approving ? ['status', 'sites'] : ['status', 'reason'],
+        },
+        now,
+      );
       return updated;
     });
   }

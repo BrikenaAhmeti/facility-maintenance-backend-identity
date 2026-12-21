@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import type { AuditRecorded } from '../audit/audit-record';
 import type {
   ClientAccessSnapshot,
   ClientPlanSnapshot,
@@ -257,6 +258,7 @@ export type BillingNotice = {
 };
 
 export type IdentityEvent =
+  | { type: 'AuditRecorded'; data: AuditRecorded }
   | { type: 'UserActivated' | 'UserUpdated' | 'UserDeactivated'; data: UserState }
   | { type: 'ClientUpdated' | 'ClientModeChanged'; data: ClientState }
   | { type: 'ClientAccessSnapshot'; data: ClientAccessSnapshot }

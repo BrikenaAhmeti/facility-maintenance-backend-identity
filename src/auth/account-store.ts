@@ -131,7 +131,11 @@ export async function requireActiveOrganization(
   return { mode, grantExpiresAt };
 }
 
-export function requireActiveUser(transaction: AccountTransaction, user: User, lock = true) {
+export function requireActiveUser(
+  transaction: AccountTransaction,
+  user: Pick<User, 'status' | 'organizationId'>,
+  lock = true,
+) {
   if (user.status !== 'active') {
     throw new ForbiddenException({
       code: 'AUTH_USER_INACTIVE',

@@ -9,6 +9,7 @@ import {
 } from '@nestjs/cqrs';
 import { and, eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { queueAudit } from '../audit/audit-record';
 import type { AccountTransaction } from '../auth/account-store';
 import { queueClientSnapshots } from '../clients/client-snapshots';
 import {
@@ -244,6 +245,17 @@ export class QuoteSubscriptionChangeHandler implements ICommandHandler<QuoteSubs
           expiresAt: new Date(now.getTime() + quoteLifetimeMs),
         })
         .returning();
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          clientId: subscription.organizationId,
+          action: 'billing.quote_plan_change',
+          target: { type: 'plan_change', id: change.id },
+          outcome: 'requested',
+        },
+        now,
+      );
       return { ...change, invoiceId: null };
     });
   }
@@ -280,6 +292,17 @@ export class AcceptSubscriptionChangeHandler implements ICommandHandler<AcceptSu
       if (change.timing === 'payment' && change.termEndsAt <= now) throw subscriptionNotPayable();
       const blocked = await subscriptionChangeBlock(transaction, subscription, change, now);
       if (blocked) throw planChangeBlocked(blocked);
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          clientId: subscription.organizationId,
+          action: 'billing.accept_plan_change',
+          target: { type: 'plan_change', id: change.id },
+          changedFields: ['state'],
+        },
+        now,
+      );
 
       const [previous] = await transaction
         .select()
@@ -376,6 +399,12 @@ export class ReadSubscriptionChangeHandler implements IQueryHandler<ReadSubscrip
     return this.database.client.transaction(async (transaction) => {
       const account = await changeAccount(transaction, actorId, subscriptionId);
       const change = await findChange(transaction, account.subscription.id, changeId);
+      await queueAudit(transaction, {
+        actor: actorId,
+        clientId: account.subscription.organizationId,
+        action: 'billing.read_plan_change',
+        target: { type: 'plan_change', id: change.id },
+      });
       return changeResult(transaction, change);
     });
   }

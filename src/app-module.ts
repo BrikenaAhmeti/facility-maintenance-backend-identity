@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AuditAttemptGuard, AuditExceptionFilter, AuditReads } from './audit/audit-http';
 import { AccessTokenSigner } from './auth/access-token';
 import {
   ActivateHandler,
@@ -11,6 +12,7 @@ import { AuthKeys } from './auth/auth-keys';
 import { AuthRateLimit, LoginIpGuard } from './auth/auth-rate-limit';
 import { AuthSessions } from './auth/auth-sessions';
 import { IdentityEvents } from './auth/identity-events';
+import { CurrentMembershipGuard, IdentityRequestGuard } from './auth/identity-request-guards';
 import { BillingConsumer } from './billing/billing-consumer';
 import { InvoiceController, SubscriptionController } from './billing/billing-controller';
 import {
@@ -100,6 +102,11 @@ import { ListUsersHandler } from './users/user-management-queries';
   ],
   providers: [
     Database,
+    AuditAttemptGuard,
+    AuditExceptionFilter,
+    AuditReads,
+    IdentityRequestGuard,
+    CurrentMembershipGuard,
     AuthKeys,
     AccessTokenSigner,
     AuthSessions,

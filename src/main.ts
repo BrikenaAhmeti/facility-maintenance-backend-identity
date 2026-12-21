@@ -5,7 +5,10 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { existsSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
 import { AppModule } from './app-module';
-import { parsePort } from './environment';
+import { AuditAttemptGuard, AuditExceptionFilter, AuditReads } from './audit/audit-http';
+import { CurrentMembershipGuard, IdentityRequestGuard } from './auth/identity-request-guards';
+import { apiPrefix, parsePort } from './environment';
+import { JwtGuard, RolesGuard } from './shared/auth-guards';
 import { metricsPath } from './shared/metrics';
 import { SharedModule } from './shared/shared-module';
 
@@ -20,7 +23,16 @@ export async function createApp(options: NestApplicationOptions = {}) {
     .filter(Boolean);
   if (trustedProxies?.length) app.set('trust proxy', trustedProxies);
   SharedModule.configure(app, options);
-  app.setGlobalPrefix('api/v1', {
+  app.useGlobalGuards(
+    app.get(AuditAttemptGuard),
+    app.get(IdentityRequestGuard),
+    app.get(JwtGuard),
+    app.get(CurrentMembershipGuard),
+    app.get(RolesGuard),
+  );
+  app.useGlobalInterceptors(app.get(AuditReads));
+  app.useGlobalFilters(app.get(AuditExceptionFilter));
+  app.setGlobalPrefix(apiPrefix, {
     exclude: [
       { path: 'health', method: RequestMethod.GET },
       { path: metricsPath, method: RequestMethod.GET },

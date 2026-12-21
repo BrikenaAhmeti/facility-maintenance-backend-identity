@@ -2,12 +2,14 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  ServiceUnavailableException,
   type CanActivate,
   type ExecutionContext,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { RedisClient } from '../shared/redis-client';
+import { SharedConfig } from '../shared/shared-config';
 
 const windowScript = `
 local key = KEYS[1]
@@ -47,7 +49,26 @@ export function requestIp(request: Request) {
 
 @Injectable()
 export class AuthRateLimit {
-  constructor(private readonly redis: RedisClient) {}
+  constructor(
+    private readonly redis: RedisClient,
+    private readonly config: SharedConfig,
+  ) {}
+
+  async enforceApiIp(ip: string) {
+    const [allowed, retryAfter] = await this.window(
+      'api:ip',
+      ip,
+      60_000,
+      'add',
+      this.config.apiRateLimit,
+    ).catch(() => {
+      throw new ServiceUnavailableException({
+        code: 'HTTP_RATE_LIMIT_UNAVAILABLE',
+        message: 'Request rate limit is unavailable',
+      });
+    });
+    if (!allowed) throw tooManyRequests('HTTP_RATE_LIMITED', 'Too many requests', retryAfter);
+  }
 
   async enforceIp(ip: string) {
     const [allowed, retryAfter] = await this.window('login:ip', ip, 60_000, 'add');

@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { and, count, eq, ne } from 'drizzle-orm';
+import { queueAudit } from '../audit/audit-record';
 import type { AccountTransaction } from '../auth/account-store';
 import { queueClientState } from '../clients/client-store';
 import { layoutUsage, workOrderUsage } from '../database/billing-usage-schema';
@@ -175,4 +176,18 @@ export async function applySubscriptionChange(
     .update(subscriptionChanges)
     .set({ state: 'applied', appliedAt: now })
     .where(eq(subscriptionChanges.id, change.id));
+  await queueAudit(
+    transaction,
+    {
+      clientId: orgId,
+      action: 'billing.apply_plan_change',
+      target: { type: 'plan_change', id: change.id },
+      changedFields: [
+        'planVersionId',
+        'sites',
+        ...(client.maintenanceMode !== mode ? ['maintenanceMode'] : []),
+      ],
+    },
+    now,
+  );
 }

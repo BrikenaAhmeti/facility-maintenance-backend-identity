@@ -62,6 +62,7 @@ test(
     process.env.JWT_PUBLIC_KEY = publicKey.export({ type: 'spki', format: 'pem' });
     process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
     process.env.CORS_ORIGIN = origin;
+    process.env.API_RATE_LIMIT_PER_MINUTE = '1000';
     process.env.TRUST_PROXY = 'loopback';
 
     const app = await createApp({ logger: false });

@@ -1,0 +1,4330 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "HealthController.getHealth",
+        "parameters": [],
+        "responses": {
+          "200": { "description": "" },
+          "503": {
+            "description": "Database or Redis health check failed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Health"]
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "operationId": "AuthController.login",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "schema": { "type": "string" },
+            "description": "Required for web requests and must match the configured origin allowlist. Native apps can omit it."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LoginDto" },
+              "examples": {
+                "web": {
+                  "summary": "Web sign-in",
+                  "value": {
+                    "email": "member@example.test",
+                    "password": "Example password for documentation",
+                    "client": "web"
+                  }
+                },
+                "mobile": {
+                  "summary": "Native mobile sign-in",
+                  "value": {
+                    "email": "member@example.test",
+                    "password": "Example password for documentation",
+                    "client": "mobile"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session tokens issued.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Web refresh cookie scoped to /api/v1/auth. Native clients receive the refresh token in JSON.",
+                "schema": { "type": "string" },
+                "example": "__Secure-refresh-token=ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZWV4YW0; Path=/api/v1/auth; HttpOnly; Secure; SameSite=None"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": ["accessToken"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "accessToken": {
+                          "type": "string",
+                          "description": "RS256 bearer access token."
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": ["accessToken", "refreshToken"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "accessToken": {
+                          "type": "string",
+                          "description": "RS256 bearer access token."
+                        },
+                        "refreshToken": { "type": "string" }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "web": { "value": { "accessToken": "eyJhbGciOiJSUzI1NiJ9.example.signature" } },
+                  "mobile": {
+                    "value": {
+                      "accessToken": "eyJhbGciOiJSUzI1NiJ9.example.signature",
+                      "refreshToken": "ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZWV4YW0"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Invalid email or password.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Auth"]
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "operationId": "AuthController.refresh",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "schema": { "type": "string" },
+            "description": "Required for web requests and must match the configured origin allowlist. Native apps can omit it."
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SessionDto" },
+              "examples": {
+                "web": { "summary": "Web session using the cookie", "value": { "client": "web" } },
+                "mobile": {
+                  "summary": "Native mobile session",
+                  "value": {
+                    "client": "mobile",
+                    "refreshToken": "ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZWV4YW0"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session tokens issued.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Web refresh cookie scoped to /api/v1/auth. Native clients receive the refresh token in JSON.",
+                "schema": { "type": "string" },
+                "example": "__Secure-refresh-token=ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZWV4YW0; Path=/api/v1/auth; HttpOnly; Secure; SameSite=None"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": ["accessToken"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "accessToken": {
+                          "type": "string",
+                          "description": "RS256 bearer access token."
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": ["accessToken", "refreshToken"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "accessToken": {
+                          "type": "string",
+                          "description": "RS256 bearer access token."
+                        },
+                        "refreshToken": { "type": "string" }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "web": { "value": { "accessToken": "eyJhbGciOiJSUzI1NiJ9.example.signature" } },
+                  "mobile": {
+                    "value": {
+                      "accessToken": "eyJhbGciOiJSUzI1NiJ9.example.signature",
+                      "refreshToken": "ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZWV4YW0"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, or reused refresh token.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Auth"],
+        "security": [{ "refreshCookie": [] }, {}]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "AuthController.logout",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "schema": { "type": "string" },
+            "description": "Required for web requests and must match the configured origin allowlist. Native apps can omit it."
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SessionDto" },
+              "examples": {
+                "web": { "summary": "Web session using the cookie", "value": { "client": "web" } },
+                "mobile": {
+                  "summary": "Native mobile session",
+                  "value": {
+                    "client": "mobile",
+                    "refreshToken": "ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZWV4YW0"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Clears the web refresh cookie.",
+                "schema": { "type": "string" },
+                "example": "__Secure-refresh-token=ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZWV4YW0; Path=/api/v1/auth; HttpOnly; Secure; SameSite=None"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Auth"],
+        "security": [{ "refreshCookie": [] }, {}]
+      }
+    },
+    "/api/v1/auth/activate": {
+      "post": {
+        "operationId": "AuthController.activate",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/ActivateDto" } }
+          }
+        },
+        "responses": {
+          "204": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Auth"]
+      }
+    },
+    "/api/v1/auth/forgot-password": {
+      "post": {
+        "operationId": "AuthController.forgotPassword",
+        "parameters": [],
+        "responses": {
+          "204": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Auth"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/EmailDto" } }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/reset-password": {
+      "post": {
+        "operationId": "AuthController.resetPassword",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/ResetPasswordDto" } }
+          }
+        },
+        "responses": {
+          "204": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Auth"]
+      }
+    },
+    "/api/v1/users/me": {
+      "get": {
+        "operationId": "ProfileController.getProfile",
+        "parameters": [],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Profile"],
+        "security": [{ "accessToken": [] }]
+      },
+      "patch": {
+        "operationId": "ProfileController.updateProfile",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/UpdateProfileDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Profile"],
+        "security": [{ "accessToken": [] }]
+      }
+    },
+    "/api/v1/users/me/password": {
+      "patch": {
+        "operationId": "ProfileController.changePassword",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/ChangePasswordDto" } }
+          }
+        },
+        "responses": {
+          "204": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Profile"],
+        "security": [{ "accessToken": [] }]
+      }
+    },
+    "/api/v1/registration-requests": {
+      "post": {
+        "operationId": "RegistrationController.submit",
+        "parameters": [
+          {
+            "name": "accept-language",
+            "required": true,
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SubmitRegistrationDto" }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Registration"]
+      },
+      "get": {
+        "operationId": "RegistrationController.list",
+        "parameters": [
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending_verification",
+                "pending",
+                "approved",
+                "rejected",
+                "awaiting_payment"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 2147483647, "default": 1, "type": "object" }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 100, "default": 20, "type": "object" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Registration"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/registration-requests/{id}/verify": {
+      "post": {
+        "operationId": "RegistrationController.verify",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/VerifyRegistrationDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Registration"]
+      }
+    },
+    "/api/v1/registration-requests/{id}/resend-code": {
+      "post": {
+        "operationId": "RegistrationController.resend",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Registration"]
+      }
+    },
+    "/api/v1/registration-requests/{id}": {
+      "get": {
+        "operationId": "RegistrationController.details",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Registration"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      },
+      "patch": {
+        "operationId": "RegistrationController.review",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReviewRegistrationDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Registration"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/users/invitations": {
+      "post": {
+        "operationId": "UserManagementController.invite",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/InviteUserDto" } }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["UserManagement"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin", "client_technician"]
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "operationId": "UserManagementController.list",
+        "parameters": [
+          {
+            "name": "role",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "platform_admin",
+                "dispatcher",
+                "our_technician",
+                "client_admin",
+                "client_user",
+                "client_technician"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": { "type": "string", "enum": ["invited", "active", "deactivated"] }
+          },
+          {
+            "name": "orgId",
+            "required": false,
+            "in": "query",
+            "schema": { "format": "uuid", "type": "string" }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": { "maxLength": 254, "type": "string" }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 2147483647, "default": 1, "type": "object" }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 100, "default": 20, "type": "object" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["UserManagement"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": [
+          "platform_admin",
+          "client_admin",
+          "client_technician",
+          "dispatcher",
+          "our_technician"
+        ]
+      }
+    },
+    "/api/v1/users/{id}": {
+      "patch": {
+        "operationId": "UserManagementController.update",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/UpdateUserDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["UserManagement"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/users/{id}/status": {
+      "patch": {
+        "operationId": "UserManagementController.updateStatus",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/UpdateUserStatusDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["UserManagement"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/users/{id}/permissions/record-cash": {
+      "patch": {
+        "operationId": "UserManagementController.setCashPermission",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RecordCashPermissionDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["UserManagement"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/users/{id}/permissions/manage-maintenance": {
+      "patch": {
+        "operationId": "UserManagementController.setManageMaintenance",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ManageMaintenancePermissionDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["UserManagement"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["client_admin"]
+      }
+    },
+    "/api/v1/users/{id}/resend-invitation": {
+      "post": {
+        "operationId": "UserManagementController.resend",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["UserManagement"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin", "client_technician"]
+      }
+    },
+    "/api/v1/clients": {
+      "post": {
+        "operationId": "ClientController.create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreateClientDto" } }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Client"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      },
+      "get": {
+        "operationId": "ClientController.list",
+        "parameters": [
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": { "maxLength": 254, "type": "string" }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 2147483647, "default": 1, "type": "object" }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 100, "default": 20, "type": "object" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Client"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/clients/{id}": {
+      "get": {
+        "operationId": "ClientController.get",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Client"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      },
+      "patch": {
+        "operationId": "ClientController.update",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/UpdateClientDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Client"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/clients/{id}/mode": {
+      "patch": {
+        "operationId": "ClientController.updateMode",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/UpdateClientModeDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Client"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/clients/{id}/status": {
+      "patch": {
+        "operationId": "ClientController.updateStatus",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateClientStatusDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Client"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/segments": {
+      "get": {
+        "operationId": "CatalogController.listSegments",
+        "parameters": [],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Catalog"]
+      },
+      "post": {
+        "operationId": "CatalogController.createSegment",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreateSegmentDto" } }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Catalog"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/segments/{code}": {
+      "patch": {
+        "operationId": "CatalogController.updateSegment",
+        "parameters": [
+          { "name": "code", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/UpdateSegmentDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Catalog"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/cities": {
+      "get": {
+        "operationId": "CatalogController.listCities",
+        "parameters": [],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Catalog"]
+      },
+      "post": {
+        "operationId": "CatalogController.createCity",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateCatalogEntryDto" }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Catalog"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/cities/{code}": {
+      "patch": {
+        "operationId": "CatalogController.updateCity",
+        "parameters": [
+          { "name": "code", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateCatalogEntryDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Catalog"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/plans": {
+      "get": {
+        "operationId": "PlanController.list",
+        "parameters": [
+          {
+            "name": "mode",
+            "required": false,
+            "in": "query",
+            "schema": { "type": "string", "enum": ["self", "managed"] }
+          },
+          {
+            "name": "segment",
+            "required": false,
+            "in": "query",
+            "schema": { "maxLength": 64, "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"]
+      },
+      "post": {
+        "operationId": "PlanController.create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreatePlanDraftDto" } }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/plans/versions": {
+      "get": {
+        "operationId": "PlanController.versions",
+        "parameters": [],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/plans/versions/{id}": {
+      "get": {
+        "operationId": "PlanController.version",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/plans/{id}": {
+      "patch": {
+        "operationId": "PlanController.edit",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/EditPlanDraftDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      },
+      "delete": {
+        "operationId": "PlanController.delete",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/plans/{id}/publish": {
+      "post": {
+        "operationId": "PlanController.publish",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/plans/{id}/archive": {
+      "post": {
+        "operationId": "PlanController.archive",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Plan"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin"]
+      }
+    },
+    "/api/v1/quotes": {
+      "post": {
+        "operationId": "QuoteController.create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreateQuoteDto" } }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Quote"]
+      }
+    },
+    "/api/v1/checkout": {
+      "post": {
+        "operationId": "CheckoutController.start",
+        "parameters": [
+          {
+            "name": "authorization",
+            "required": true,
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/StartCheckoutDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, or invalid checkout or recovery credential.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Checkout"],
+        "security": [{ "checkoutCredential": [] }]
+      }
+    },
+    "/api/v1/checkout/payment-callback": {
+      "post": {
+        "operationId": "CheckoutController.callback",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/PaymentCallbackDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Checkout"]
+      }
+    },
+    "/api/v1/checkout/{registrationRequestId}": {
+      "get": {
+        "operationId": "CheckoutController.status",
+        "parameters": [
+          {
+            "name": "registrationRequestId",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "authorization",
+            "required": true,
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, or invalid checkout or recovery credential.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Checkout"],
+        "security": [{ "checkoutCredential": [] }]
+      }
+    },
+    "/api/v1/subscriptions/{id}": {
+      "get": {
+        "operationId": "SubscriptionController.get",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/subscriptions/{id}/changes/quote": {
+      "post": {
+        "operationId": "SubscriptionController.quoteChange",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/QuoteSubscriptionChangeDto" }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/subscriptions/{id}/changes/{changeId}/accept": {
+      "post": {
+        "operationId": "SubscriptionController.acceptChange",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } },
+          { "name": "changeId", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/subscriptions/{id}/changes/{changeId}": {
+      "get": {
+        "operationId": "SubscriptionController.change",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } },
+          { "name": "changeId", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/subscriptions/{id}/renew": {
+      "post": {
+        "operationId": "SubscriptionController.renew",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RenewSubscriptionDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/subscriptions/{id}/cancel-at-term-end": {
+      "post": {
+        "operationId": "SubscriptionController.cancel",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/subscriptions/{id}/cash/preview": {
+      "post": {
+        "operationId": "SubscriptionController.previewCash",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CashPreviewDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "dispatcher", "our_technician"]
+      }
+    },
+    "/api/v1/subscriptions/{id}/cash": {
+      "post": {
+        "operationId": "SubscriptionController.recordCash",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/RecordCashDto" } }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Subscription"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "dispatcher", "our_technician"]
+      }
+    },
+    "/api/v1/invoices": {
+      "get": {
+        "operationId": "InvoiceController.list",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": false,
+            "in": "query",
+            "schema": { "format": "uuid", "type": "string" }
+          },
+          {
+            "name": "subscriptionId",
+            "required": false,
+            "in": "query",
+            "schema": { "format": "uuid", "type": "string" }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 2147483647, "default": 1, "type": "object" }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": { "minimum": 1, "maximum": 100, "default": 20, "type": "object" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Invoice"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/invoices/{id}": {
+      "get": {
+        "operationId": "InvoiceController.get",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Invoice"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/invoices/{id}/receipt.pdf": {
+      "get": {
+        "operationId": "InvoiceController.receipt",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Receipt PDF.",
+            "content": { "application/pdf": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Invoice"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/invoices/{id}/retry": {
+      "post": {
+        "operationId": "InvoiceController.retry",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/RetryPaymentDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Invoice"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "client_admin"]
+      }
+    },
+    "/api/v1/invoices/{id}/cash-corrections": {
+      "post": {
+        "operationId": "InvoiceController.correctCash",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CashCorrectionDto" } }
+          }
+        },
+        "responses": {
+          "201": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token, or membership changed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Inactive account, suspended organization, expired grant, or insufficient permission.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable in the current scope.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["Invoice"],
+        "security": [{ "accessToken": [] }],
+        "x-roles": ["platform_admin", "dispatcher", "our_technician"]
+      }
+    },
+    "/api/v1/subscription-recovery/request": {
+      "post": {
+        "operationId": "RenewalRecoveryController.request",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/EmailDto" } }
+          }
+        },
+        "responses": {
+          "204": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["RenewalRecovery"]
+      }
+    },
+    "/api/v1/subscription-recovery/{id}": {
+      "get": {
+        "operationId": "RenewalRecoveryController.status",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } },
+          {
+            "name": "authorization",
+            "required": true,
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, or invalid checkout or recovery credential.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["RenewalRecovery"],
+        "security": [{ "checkoutCredential": [] }]
+      }
+    },
+    "/api/v1/subscription-recovery/{id}/checkout": {
+      "post": {
+        "operationId": "RenewalRecoveryController.checkout",
+        "parameters": [
+          { "name": "id", "required": true, "in": "path", "schema": { "type": "string" } },
+          {
+            "name": "authorization",
+            "required": true,
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/RetryPaymentDto" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "" },
+          "400": {
+            "description": "Invalid input.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "401": {
+            "description": "Missing, expired, or invalid checkout or recovery credential.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "403": {
+            "description": "Origin or requested action is forbidden.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": { "type": "integer" },
+                "description": "Seconds until another request is allowed."
+              }
+            }
+          },
+          "503": {
+            "description": "The request rate limiter is unavailable.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/HttpError" } }
+            }
+          }
+        },
+        "tags": ["RenewalRecovery"],
+        "security": [{ "checkoutCredential": [] }]
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "MetricsController.getMetrics",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Prometheus metrics.",
+            "content": { "text/plain": { "schema": { "type": "string" } } }
+          }
+        },
+        "tags": ["Metrics"]
+      }
+    }
+  },
+  "info": {
+    "title": "Facility Maintenance Identity API",
+    "description": "",
+    "version": "1.0.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [],
+  "components": {
+    "securitySchemes": {
+      "accessToken": { "scheme": "bearer", "bearerFormat": "JWT" },
+      "checkoutCredential": {
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Short-lived credential issued after verification."
+      },
+      "refreshCookie": { "type": "apiKey", "in": "cookie", "name": "__Secure-refresh-token" }
+    },
+    "schemas": {
+      "LoginDto": {
+        "type": "object",
+        "properties": {
+          "password": { "type": "string" },
+          "client": { "type": "string", "enum": ["web", "mobile"] },
+          "email": { "type": "string", "maxLength": 254, "format": "email" }
+        },
+        "required": ["password", "client", "email"]
+      },
+      "SessionDto": {
+        "type": "object",
+        "properties": {
+          "client": { "enum": ["web", "mobile"], "type": "string" },
+          "refreshToken": { "type": "string", "maxLength": 256 }
+        }
+      },
+      "ActivateDto": {
+        "type": "object",
+        "properties": {
+          "token": { "type": "string", "maxLength": 256 },
+          "password": { "type": "string", "minLength": 15, "maxLength": 128, "pattern": "\\S" }
+        },
+        "required": ["token", "password"]
+      },
+      "ResetPasswordDto": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string", "pattern": "^[0-9]{6}$" },
+          "password": { "type": "string", "minLength": 15, "maxLength": 128, "pattern": "\\S" },
+          "email": { "type": "string", "maxLength": 254, "format": "email" }
+        },
+        "required": ["code", "password", "email"]
+      },
+      "UpdateProfileDto": {
+        "type": "object",
+        "properties": {
+          "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "phone": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 32 },
+          "language": { "type": "string", "enum": ["en", "sq"] }
+        }
+      },
+      "ChangePasswordDto": {
+        "type": "object",
+        "properties": {
+          "currentPassword": { "type": "string" },
+          "newPassword": { "type": "string", "minLength": 15, "maxLength": 128, "pattern": "\\S" }
+        },
+        "required": ["currentPassword", "newPassword"]
+      },
+      "RegistrationSiteDto": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "city": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "address": { "type": "string", "minLength": 1, "maxLength": 254 },
+          "scope": {
+            "type": "string",
+            "enum": ["home", "common_areas", "building_with_units", "business"]
+          }
+        },
+        "required": ["name", "city", "address", "scope"]
+      },
+      "SubmitRegistrationDto": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string", "maxLength": 254, "format": "email" },
+          "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "phone": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 32 },
+          "organizationType": { "type": "string", "enum": ["private", "building", "business"] },
+          "maintenanceMode": { "type": "string", "enum": ["self", "managed"] },
+          "sites": {
+            "nullable": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RegistrationSiteDto" }
+          },
+          "quoteId": { "type": "string", "format": "uuid" },
+          "billingPeriod": { "type": "string", "enum": ["monthly", "annual"] },
+          "language": { "type": "string", "enum": ["en", "sq"] },
+          "organizationName": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "businessNumber": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 64 },
+          "buildingName": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 120 },
+          "unitCount": { "type": "number", "nullable": true, "minimum": 1, "maximum": 2147483647 }
+        },
+        "required": ["email", "fullName", "organizationType"]
+      },
+      "VerifyRegistrationDto": {
+        "type": "object",
+        "properties": { "code": { "type": "string", "maxLength": 64 } },
+        "required": ["code"]
+      },
+      "ReviewRegistrationDto": {
+        "type": "object",
+        "properties": {
+          "decision": { "type": "string", "enum": ["approve", "reject"] },
+          "quoteId": { "type": "string", "format": "uuid" },
+          "billingPeriod": { "type": "string", "enum": ["monthly", "annual"] },
+          "reason": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 1000 }
+        },
+        "required": ["decision"]
+      },
+      "InviteUserDto": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "platform_admin",
+              "dispatcher",
+              "our_technician",
+              "client_admin",
+              "client_user",
+              "client_technician"
+            ]
+          },
+          "cityCodes": { "type": "array", "items": { "type": "string" } },
+          "skills": { "type": "array", "items": { "type": "string" } },
+          "allSkills": { "type": "boolean" },
+          "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "phone": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 32 },
+          "language": { "type": "string", "enum": ["en", "sq"] },
+          "email": { "type": "string", "maxLength": 254, "format": "email" }
+        },
+        "required": ["role", "fullName", "email"]
+      },
+      "UpdateUserDto": {
+        "type": "object",
+        "properties": {
+          "skills": { "type": "array", "items": { "type": "string" } },
+          "cityCodes": { "type": "array", "items": { "type": "string" } },
+          "allSkills": { "type": "boolean" },
+          "unitIds": { "type": "array", "items": { "type": "string", "pattern": "\\S" } }
+        }
+      },
+      "UpdateUserStatusDto": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["invited", "active", "deactivated"] }
+        },
+        "required": ["status"]
+      },
+      "RecordCashPermissionDto": {
+        "type": "object",
+        "properties": { "granted": { "type": "boolean" } },
+        "required": ["granted"]
+      },
+      "ManageMaintenancePermissionDto": {
+        "type": "object",
+        "properties": { "granted": { "type": "boolean" } },
+        "required": ["granted"]
+      },
+      "InvitationRecipientDto": {
+        "type": "object",
+        "properties": {
+          "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "phone": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 32 },
+          "language": { "type": "string", "enum": ["en", "sq"] },
+          "email": { "type": "string", "maxLength": 254, "format": "email" }
+        },
+        "required": ["fullName", "email"]
+      },
+      "ClientAccessGrantDto": {
+        "type": "object",
+        "properties": {
+          "validThrough": { "type": "string" },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
+        },
+        "required": ["validThrough", "reason"]
+      },
+      "CreateClientDto": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "type": { "type": "string", "enum": ["private", "building", "business"] },
+          "maintenanceMode": {
+            "type": "string",
+            "default": "managed",
+            "enum": ["self", "managed"]
+          },
+          "admin": { "$ref": "#/components/schemas/InvitationRecipientDto" },
+          "quoteId": { "type": "string", "format": "uuid" },
+          "billingPeriod": { "type": "string", "enum": ["monthly", "annual"] },
+          "grant": { "$ref": "#/components/schemas/ClientAccessGrantDto" },
+          "businessNumber": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 64 },
+          "buildingName": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 120 },
+          "unitCount": { "type": "number", "nullable": true, "minimum": 1, "maximum": 2147483647 }
+        },
+        "required": ["name", "type", "maintenanceMode", "admin"]
+      },
+      "UpdateClientDto": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "type": { "type": "string", "enum": ["private", "building", "business"] },
+          "businessNumber": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 64 },
+          "buildingName": { "type": "string", "nullable": true, "minLength": 1, "maxLength": 120 },
+          "unitCount": { "type": "number", "nullable": true, "minimum": 1, "maximum": 2147483647 }
+        }
+      },
+      "UpdateClientModeDto": {
+        "type": "object",
+        "properties": { "maintenanceMode": { "type": "string", "enum": ["self", "managed"] } },
+        "required": ["maintenanceMode"]
+      },
+      "UpdateClientStatusDto": {
+        "type": "object",
+        "properties": { "status": { "type": "string", "enum": ["active", "suspended"] } },
+        "required": ["status"]
+      },
+      "CreateSegmentDto": {
+        "type": "object",
+        "properties": {
+          "organizationType": { "type": "string", "enum": ["private", "building", "business"] },
+          "code": { "type": "string", "maxLength": 64 },
+          "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "nameSq": { "type": "string", "minLength": 1, "maxLength": 120 }
+        },
+        "required": ["organizationType", "code", "nameEn", "nameSq"]
+      },
+      "UpdateSegmentDto": {
+        "type": "object",
+        "properties": {
+          "organizationType": { "type": "string", "enum": ["private", "building", "business"] },
+          "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "nameSq": { "type": "string", "minLength": 1, "maxLength": 120 }
+        }
+      },
+      "CreateCatalogEntryDto": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string", "maxLength": 64 },
+          "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "nameSq": { "type": "string", "minLength": 1, "maxLength": 120 }
+        },
+        "required": ["code", "nameEn", "nameSq"]
+      },
+      "UpdateCatalogEntryDto": {
+        "type": "object",
+        "properties": {
+          "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "nameSq": { "type": "string", "minLength": 1, "maxLength": 120 }
+        }
+      },
+      "SitePricingDto": {
+        "type": "object",
+        "properties": {
+          "includedSites": { "type": "number", "minimum": 0, "maximum": 2147483647 },
+          "extraSitePriceCents": { "type": "number", "minimum": 0, "maximum": 2147483647 }
+        },
+        "required": ["includedSites", "extraSitePriceCents"]
+      },
+      "PlanLimitsDto": {
+        "type": "object",
+        "properties": {
+          "maxNodes": { "type": "number", "nullable": true, "minimum": 0, "maximum": 2147483647 },
+          "maxTechnicians": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "maxNodesPerSite": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "visitsPerSitePerYear": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "registeredAcUnitsPerSite": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "acCleaningsPerSitePerYear": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 2147483647
+          }
+        }
+      },
+      "CategoryCoverageDto": {
+        "type": "object",
+        "properties": {
+          "categoryCode": { "type": "string", "maxLength": 64 },
+          "covered": { "type": "boolean" },
+          "emergencyOnly": { "type": "boolean" }
+        },
+        "required": ["categoryCode", "covered"]
+      },
+      "ItemCoverageDto": {
+        "type": "object",
+        "properties": {
+          "itemTypeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "covered": { "type": "boolean" },
+          "emergencyOnly": { "type": "boolean" }
+        },
+        "required": ["itemTypeId", "covered"]
+      },
+      "ServiceHoursDto": {
+        "type": "object",
+        "properties": {
+          "isoWeekday": { "type": "number", "minimum": 1, "maximum": 7 },
+          "opensAt": { "type": "string" },
+          "closesAt": { "type": "string" },
+          "timeZone": { "type": "string" }
+        },
+        "required": ["isoWeekday", "opensAt", "closesAt", "timeZone"]
+      },
+      "AddOnDto": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string", "maxLength": 64 },
+          "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "nameSq": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "priceCents": { "type": "number", "nullable": true, "minimum": 0, "maximum": 2147483647 },
+          "requiredCategoryCode": { "type": "string", "nullable": true, "maxLength": 64 },
+          "segmentCodes": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "type": "string", "maxLength": 64 }
+          },
+          "extendsHours24x7": { "type": "boolean" }
+        },
+        "required": ["code", "nameEn", "nameSq"]
+      },
+      "CreatePlanDraftDto": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string", "maxLength": 64 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "maintenanceMode": { "type": "string", "enum": ["self", "managed"] },
+          "billingIntervalMonths": { "type": "number", "minimum": 1, "maximum": 2147483647 },
+          "basePriceCents": { "type": "number", "minimum": 0, "maximum": 2147483647 },
+          "segmentCodes": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "type": "string", "maxLength": 64 }
+          },
+          "sitePricing": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [{ "$ref": "#/components/schemas/SitePricingDto" }]
+          },
+          "limits": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [{ "$ref": "#/components/schemas/PlanLimitsDto" }]
+          },
+          "categoryCoverage": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CategoryCoverageDto" }
+          },
+          "itemCoverage": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ItemCoverageDto" }
+          },
+          "serviceHours": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ServiceHoursDto" }
+          },
+          "addOns": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AddOnDto" }
+          }
+        },
+        "required": ["code"]
+      },
+      "EditPlanDraftDto": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "maintenanceMode": { "type": "string", "enum": ["self", "managed"] },
+          "billingIntervalMonths": { "type": "number", "minimum": 1, "maximum": 2147483647 },
+          "basePriceCents": { "type": "number", "minimum": 0, "maximum": 2147483647 },
+          "segmentCodes": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "type": "string", "maxLength": 64 }
+          },
+          "sitePricing": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [{ "$ref": "#/components/schemas/SitePricingDto" }]
+          },
+          "limits": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [{ "$ref": "#/components/schemas/PlanLimitsDto" }]
+          },
+          "categoryCoverage": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CategoryCoverageDto" }
+          },
+          "itemCoverage": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ItemCoverageDto" }
+          },
+          "serviceHours": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ServiceHoursDto" }
+          },
+          "addOns": {
+            "uniqueItems": true,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AddOnDto" }
+          }
+        }
+      },
+      "QuoteExtrasDto": {
+        "type": "object",
+        "properties": {
+          "elevatorCoordination": { "type": "boolean" },
+          "heating": { "type": "boolean" },
+          "extraAcUnits": { "type": "number", "minimum": 0, "maximum": 2147483647 },
+          "urgent": { "type": "boolean" },
+          "roundTheClock": { "type": "boolean" }
+        }
+      },
+      "QuoteSiteDto": {
+        "type": "object",
+        "properties": {
+          "city": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "address": { "type": "string", "minLength": 1, "maxLength": 254 },
+          "scope": {
+            "type": "string",
+            "enum": ["home", "common_areas", "building_with_units", "business"]
+          },
+          "coveredUnitCount": { "type": "number", "minimum": 0, "maximum": 2147483647 },
+          "staffCount": { "type": "number", "minimum": 1, "maximum": 2147483647 },
+          "extras": { "$ref": "#/components/schemas/QuoteExtrasDto" }
+        },
+        "required": ["city", "address", "scope"]
+      },
+      "CreateQuoteDto": {
+        "type": "object",
+        "properties": {
+          "planVersionId": { "type": "string", "format": "uuid" },
+          "buyerEmail": { "type": "string", "maxLength": 254, "format": "email" },
+          "segmentCode": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+          },
+          "sites": {
+            "minItems": 1,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/QuoteSiteDto" }
+          }
+        },
+        "required": ["planVersionId", "buyerEmail", "segmentCode", "sites"]
+      },
+      "StartCheckoutDto": {
+        "type": "object",
+        "properties": {
+          "registrationRequestId": { "type": "string", "format": "uuid" },
+          "testOutcome": { "type": "string", "enum": ["success", "decline", "cancel"] }
+        },
+        "required": ["registrationRequestId"]
+      },
+      "PaymentCallbackDto": {
+        "type": "object",
+        "properties": { "callback": { "type": "string", "minLength": 1, "maxLength": 2048 } },
+        "required": ["callback"]
+      },
+      "SubscriptionSiteDto": {
+        "type": "object",
+        "properties": {
+          "city": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "address": { "type": "string", "minLength": 1, "maxLength": 254 },
+          "scope": {
+            "enum": ["home", "common_areas", "building_with_units", "business"],
+            "type": "string"
+          },
+          "coveredUnitCount": { "type": "number", "minimum": 0, "maximum": 2147483647 },
+          "staffCount": { "type": "number", "minimum": 1, "maximum": 2147483647 },
+          "extras": { "$ref": "#/components/schemas/QuoteExtrasDto" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 }
+        },
+        "required": ["city", "address", "scope"]
+      },
+      "QuoteSubscriptionChangeDto": {
+        "type": "object",
+        "properties": {
+          "planVersionId": { "type": "string", "format": "uuid" },
+          "segmentCode": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+          },
+          "sites": {
+            "minItems": 1,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SubscriptionSiteDto" }
+          }
+        },
+        "required": ["sites"]
+      },
+      "RenewSubscriptionDto": {
+        "type": "object",
+        "properties": {
+          "renewalOn": { "type": "string" },
+          "testOutcome": { "type": "string", "enum": ["success", "decline", "cancel"] }
+        },
+        "required": ["renewalOn"]
+      },
+      "CashPreviewDto": {
+        "type": "object",
+        "properties": {
+          "collectedOn": { "type": "string" },
+          "periods": { "type": "object", "default": 1, "minimum": 1, "maximum": 12 }
+        },
+        "required": ["periods"]
+      },
+      "RecordCashDto": {
+        "type": "object",
+        "properties": {
+          "collectedOn": { "type": "string" },
+          "startsOn": { "type": "string" },
+          "reference": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "amountCents": { "type": "number", "minimum": 1, "maximum": 2147483647 },
+          "periods": { "type": "object", "default": 1, "minimum": 1, "maximum": 12 }
+        },
+        "required": ["collectedOn", "startsOn", "reference", "amountCents", "periods"]
+      },
+      "RetryPaymentDto": {
+        "type": "object",
+        "properties": {
+          "testOutcome": { "enum": ["success", "decline", "cancel"], "type": "string" }
+        }
+      },
+      "CashCorrectionDto": {
+        "type": "object",
+        "properties": {
+          "deltaCents": { "type": "number", "minimum": -2147483647, "maximum": 2147483647 },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
+        },
+        "required": ["deltaCents", "reason"]
+      },
+      "EmailDto": {
+        "type": "object",
+        "properties": { "email": { "type": "string", "maxLength": 254, "format": "email" } },
+        "required": ["email"]
+      },
+      "HttpError": {
+        "type": "object",
+        "required": [
+          "statusCode",
+          "error",
+          "message",
+          "details",
+          "path",
+          "timestamp",
+          "correlationId"
+        ],
+        "properties": {
+          "statusCode": { "type": "integer" },
+          "code": { "type": "string" },
+          "error": { "type": "string" },
+          "message": { "type": "string" },
+          "details": {
+            "nullable": true,
+            "description": "Additional error information or validation messages."
+          },
+          "path": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "correlationId": { "type": "string" }
+        }
+      }
+    }
+  }
+}

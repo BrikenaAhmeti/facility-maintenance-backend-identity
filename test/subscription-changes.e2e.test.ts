@@ -75,6 +75,7 @@ test(
     process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
     process.env.DATABASE_URL = url.href;
     process.env.CORS_ORIGIN = 'https://frontend.example.test';
+    process.env.API_RATE_LIMIT_PER_MINUTE = '1000';
     process.env.NODE_ENV = 'test';
     const app = await createApp({ logger: false });
     try {

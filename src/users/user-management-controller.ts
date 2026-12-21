@@ -12,6 +12,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import { Audited } from '../audit/audit-http';
 import { RecordCashPermissionDto } from '../billing/billing-dto';
 import { SetCashPermissionCommand } from '../billing/cash-recording';
 import { CurrentUser, Roles, type AuthenticatedUser } from '../shared/auth-decorators';
@@ -41,6 +42,7 @@ export class UserManagementController {
   ) {}
 
   @Post('invitations')
+  @Audited('user.invite', 'user')
   @Roles(...userInviters)
   @Header('Cache-Control', 'no-store')
   invite(@CurrentUser() { sub }: AuthenticatedUser, @Body() body: InviteUserDto) {
@@ -48,6 +50,7 @@ export class UserManagementController {
   }
 
   @Get()
+  @Audited('user.list', 'user', 'list')
   @Roles(...userReaders)
   @Header('Cache-Control', 'no-store')
   list(@CurrentUser() { sub }: AuthenticatedUser, @Query() filters: ListUsersDto) {
@@ -55,6 +58,7 @@ export class UserManagementController {
   }
 
   @Patch(':id')
+  @Audited('user.update', 'user')
   @Header('Cache-Control', 'no-store')
   update(
     @CurrentUser() { sub }: AuthenticatedUser,
@@ -65,6 +69,7 @@ export class UserManagementController {
   }
 
   @Patch(':id/status')
+  @Audited('user.change_status', 'user')
   @Header('Cache-Control', 'no-store')
   updateStatus(
     @CurrentUser() { sub }: AuthenticatedUser,
@@ -75,6 +80,7 @@ export class UserManagementController {
   }
 
   @Patch(':id/permissions/record-cash')
+  @Audited('user.record_cash_permission', 'user')
   @Roles('platform_admin')
   @Header('Cache-Control', 'no-store')
   setCashPermission(
@@ -86,6 +92,7 @@ export class UserManagementController {
   }
 
   @Patch(':id/permissions/manage-maintenance')
+  @Audited('user.manage_maintenance_permission', 'user')
   @Roles('client_admin')
   @Header('Cache-Control', 'no-store')
   setManageMaintenance(
@@ -97,6 +104,7 @@ export class UserManagementController {
   }
 
   @Post(':id/resend-invitation')
+  @Audited('user.resend_invitation', 'user')
   @Roles(...userInviters)
   @HttpCode(HttpStatus.NO_CONTENT)
   async resend(@CurrentUser() { sub }: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {

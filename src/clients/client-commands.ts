@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { eq } from 'drizzle-orm';
+import { queueAudit } from '../audit/audit-record';
 import { userRecord, type UserRecord } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
 import { queueUserInvitation } from '../auth/invitation-store';
@@ -102,6 +103,16 @@ export class CreateClientHandler implements ICommandHandler<CreateClientCommand>
         }
         const { subscription, invoice } = await createInitialInvoice(transaction, request);
         const verification = await issueVerification(transaction, this.keys, request, now);
+        await queueAudit(
+          transaction,
+          {
+            actor: actorId,
+            action: 'client.create',
+            target: { type: 'registration', id: request.id },
+            changedFields: ['status'],
+          },
+          now,
+        );
         return { ...verification, subscriptionId: subscription.id, invoiceId: invoice.id };
       }
       if (!grant) throw new BadRequestException('A dated access grant is required');
@@ -131,6 +142,28 @@ export class CreateClientHandler implements ICommandHandler<CreateClientCommand>
         .returning();
       await queueUserInvitation(transaction, admin, invitationId, now);
       await queueClientSnapshots(transaction, client.id, now);
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          clientId: client.id,
+          action: 'client.grant_access',
+          target: { type: 'client', id: client.id },
+          changedFields: ['accessGrant'],
+        },
+        now,
+      );
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          clientId: client.id,
+          action: 'user.invite',
+          target: { type: 'user', id: admin.id },
+          changedFields: ['role', 'status'],
+        },
+        now,
+      );
       return { ...client, admin: userRecord(admin), accessGrant };
     });
   }
@@ -187,10 +220,10 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
         unitCount,
         status,
       };
-      const changed = (Object.keys(fields) as (keyof typeof fields)[]).some(
+      const changedFields = (Object.keys(fields) as (keyof typeof fields)[]).filter(
         (key) => fields[key] !== client[key],
       );
-      if (!changed) return clientRecord(client);
+      if (!changedFields.length) return clientRecord(client);
       if (
         type !== client.type ||
         businessNumber !== client.businessNumber ||
@@ -208,6 +241,19 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
       await queueClientState(transaction, updated);
       if (status !== client.status) await queueMemberAccess(transaction, updated, new Date());
       await queueClientSnapshots(transaction, id);
+      const action =
+        status === client.status
+          ? 'client.update'
+          : status === 'suspended'
+            ? 'client.hold'
+            : 'client.release_hold';
+      await queueAudit(transaction, {
+        actor: actorId,
+        clientId: id,
+        action,
+        target: { type: 'client', id },
+        changedFields,
+      });
       return clientRecord(updated);
     });
   }

@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import { Audited } from '../audit/audit-http';
 import { CurrentUser, Public, Roles, type AuthenticatedUser } from '../shared/auth-decorators';
 import { EditCatalogCommand, ListCatalogQuery } from './catalog-commands';
 import {
@@ -25,11 +26,13 @@ export class CatalogController {
   }
 
   @Post('segments')
+  @Audited('segment.create', 'customer_segment')
   createSegment(@CurrentUser() { sub }: AuthenticatedUser, @Body() input: CreateSegmentDto) {
     return this.commands.execute(new EditCatalogCommand(sub, { type: 'createSegment', input }));
   }
 
   @Patch('segments/:code')
+  @Audited('segment.edit', 'customer_segment')
   updateSegment(
     @CurrentUser() { sub }: AuthenticatedUser,
     @Param('code') code: string,
@@ -47,11 +50,13 @@ export class CatalogController {
   }
 
   @Post('cities')
+  @Audited('city.create', 'city')
   createCity(@CurrentUser() { sub }: AuthenticatedUser, @Body() input: CreateCatalogEntryDto) {
     return this.commands.execute(new EditCatalogCommand(sub, { type: 'createCity', input }));
   }
 
   @Patch('cities/:code')
+  @Audited('city.edit', 'city')
   updateCity(
     @CurrentUser() { sub }: AuthenticatedUser,
     @Param('code') code: string,

@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { queueAudit } from '../audit/audit-record';
 import { Database } from '../database/database';
 import { queueUserMembership } from '../clients/client-snapshots';
 import {
@@ -96,6 +97,17 @@ export class ActivateHandler implements ICommandHandler<ActivateCommand> {
         event: { type: 'UserActivated', data: userState(activated) },
       });
       await queueUserMembership(transaction, activated, now);
+      await queueAudit(
+        transaction,
+        {
+          actor: user.id,
+          clientId: user.organizationId,
+          action: 'auth.activate',
+          target: { type: 'user', id: user.id },
+          changedFields: ['status', 'password'],
+        },
+        now,
+      );
     });
   }
 }
@@ -122,9 +134,19 @@ export class ForgotPasswordHandler implements ICommandHandler<ForgotPasswordComm
 
     await this.database.client.transaction(async (transaction) => {
       const user = await lockUser(transaction, sql`lower(${users.email}) = ${email}`);
+      const now = new Date();
+      await queueAudit(
+        transaction,
+        {
+          action: 'auth.forgot_password',
+          target: { type: 'user', id: user?.id },
+          clientId: user?.organizationId,
+          outcome: 'requested',
+        },
+        now,
+      );
       if (!user || !(await canResetPassword(transaction, user))) return;
 
-      const now = new Date();
       const id = randomUUID();
       const expiresAt = new Date(now.getTime() + resetLifetimeMs);
       const tokenHash = this.keys.hashResetCode(id, this.keys.resetCode(id));
@@ -201,6 +223,17 @@ export class ResetPasswordHandler implements ICommandHandler<ResetPasswordComman
       }
 
       await replacePassword(transaction, user.id, await hashPassword(password), now);
+      await queueAudit(
+        transaction,
+        {
+          actor: user.id,
+          clientId: user.organizationId,
+          action: 'auth.reset_password',
+          target: { type: 'user', id: user.id },
+          changedFields: ['password'],
+        },
+        now,
+      );
       return true;
     });
 

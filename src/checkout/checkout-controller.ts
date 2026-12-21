@@ -11,6 +11,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import { Audited } from '../audit/audit-http';
 import { IsIn, IsString, IsUUID, Length, ValidateIf } from 'class-validator';
 import { paymentOutcome } from '../database/checkout-schema';
 import { Public } from '../shared/auth-decorators';
@@ -65,6 +66,7 @@ export class CheckoutController {
   }
 
   @Get(':registrationRequestId')
+  @Audited('checkout.read', 'registration', 'record')
   @Header('Cache-Control', 'no-store')
   status(
     @Param('registrationRequestId', ParseUUIDPipe) registrationRequestId: string,

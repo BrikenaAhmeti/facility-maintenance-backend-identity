@@ -51,6 +51,7 @@ test(
     process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
     process.env.DATABASE_URL = url.href;
     process.env.CORS_ORIGIN = 'https://frontend.example.test';
+    process.env.API_RATE_LIMIT_PER_MINUTE = '1000';
     process.env.REDIS_URL ??= 'redis://127.0.0.1:1';
     process.env.RABBITMQ_URL ??= 'amqp://127.0.0.1:1';
 

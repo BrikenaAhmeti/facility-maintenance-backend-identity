@@ -16,7 +16,9 @@ import {
 import { CommandBus } from '@nestjs/cqrs';
 import { isEmail } from 'class-validator';
 import type { CookieOptions, Request, Response } from 'express';
+import { Audited } from '../audit/audit-http';
 import type { AuthClient } from '../database/identity-schema';
+import { apiPrefix } from '../environment';
 import { Public } from '../shared/auth-decorators';
 import { isRecord } from '../shared/event';
 import { SharedConfig } from '../shared/shared-config';
@@ -25,13 +27,15 @@ import { LoginCommand, LogoutCommand, RefreshCommand } from './auth-commands';
 import { ActivateDto, LoginDto, ResetPasswordDto, SessionDto } from './auth-dto';
 import { LoginIpGuard, requestIp } from './auth-rate-limit';
 import type { SessionCredentials, SessionTokens } from './auth-sessions';
+import { invalidOrigin } from './identity-request-guards';
 
-const refreshCookie = '__Secure-refresh-token';
+export const refreshCookie = '__Secure-refresh-token';
+export const refreshCookiePath = `/${apiPrefix}/auth`;
 const cookieOptions: CookieOptions = {
   httpOnly: true,
   secure: true,
   sameSite: 'none',
-  path: '/api/v1/auth',
+  path: refreshCookiePath,
 };
 
 function sendTokens(response: Response, client: AuthClient, tokens: SessionTokens) {
@@ -56,6 +60,7 @@ export class AuthController {
   ) {}
 
   @Post('login')
+  @Audited('auth.login', 'session')
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   @UseGuards(LoginIpGuard)
@@ -73,6 +78,7 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @Audited('auth.refresh', 'session')
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   async refresh(
@@ -96,6 +102,7 @@ export class AuthController {
   }
 
   @Post('logout')
+  @Audited('auth.logout', 'session')
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(
     @Body() body: SessionDto,
@@ -108,12 +115,14 @@ export class AuthController {
   }
 
   @Post('activate')
+  @Audited('auth.activate', 'user')
   @HttpCode(HttpStatus.NO_CONTENT)
   async activate(@Body() { token, password }: ActivateDto) {
     await this.commands.execute(new ActivateCommand(token, password));
   }
 
   @Post('forgot-password')
+  @Audited('auth.forgot_password', 'user')
   @HttpCode(HttpStatus.NO_CONTENT)
   forgotPassword(@Body() body: unknown, @Req() request: Request) {
     if (!isRecord(body) || Object.keys(body).length !== 1 || typeof body.email !== 'string') return;
@@ -127,6 +136,7 @@ export class AuthController {
   }
 
   @Post('reset-password')
+  @Audited('auth.reset_password', 'user')
   @HttpCode(HttpStatus.NO_CONTENT)
   async resetPassword(
     @Body() { email, code, password }: ResetPasswordDto,
@@ -157,12 +167,6 @@ export class AuthController {
   }
 
   private checkWebOrigin(request: Request) {
-    const origin = request.get('origin');
-    if (origin !== this.config.corsOrigin && (origin || request.get('sec-fetch-site'))) {
-      throw new ForbiddenException({
-        code: 'AUTH_INVALID_ORIGIN',
-        message: 'Origin is not allowed',
-      });
-    }
+    if (!this.config.allowsOrigin(request.get('origin'))) throw invalidOrigin();
   }
 }

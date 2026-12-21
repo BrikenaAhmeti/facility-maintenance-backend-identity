@@ -9,6 +9,7 @@ import {
 } from '@nestjs/cqrs';
 import { isUUID } from 'class-validator';
 import { eq } from 'drizzle-orm';
+import { queueAudit } from '../audit/audit-record';
 import {
   lockUser,
   replacePassword,
@@ -76,13 +77,11 @@ export class UpdateProfileHandler implements ICommandHandler<UpdateProfileComman
   execute({ userId, changes: { fullName, phone, language } }: UpdateProfileCommand) {
     return this.database.client.transaction(async (transaction) => {
       const { user, mode } = await activeProfile(transaction, userId, true);
-      if (
-        (fullName === undefined || fullName === user.fullName) &&
-        (phone === undefined || phone === user.phone) &&
-        (language === undefined || language === user.language)
-      ) {
-        return profileRecord(user, mode);
-      }
+      const changes = { fullName, phone, language };
+      const changedFields = (Object.keys(changes) as (keyof typeof changes)[]).filter(
+        (field) => changes[field] !== undefined && changes[field] !== user[field],
+      );
+      if (!changedFields.length) return profileRecord(user, mode);
 
       const [updated] = await transaction
         .update(users)
@@ -93,6 +92,13 @@ export class UpdateProfileHandler implements ICommandHandler<UpdateProfileComman
       await transaction.insert(identityEvents).values({
         occurredAt: new Date(),
         event: { type: 'UserUpdated', data: state },
+      });
+      await queueAudit(transaction, {
+        actor: userId,
+        clientId: user.organizationId,
+        action: 'user.update_profile',
+        target: { type: 'user', id: userId },
+        changedFields,
       });
       return profileRecord(updated, mode);
     });
@@ -127,6 +133,13 @@ export class ChangePasswordHandler implements ICommandHandler<ChangePasswordComm
         });
       }
       await replacePassword(transaction, userId, await hashPassword(newPassword), new Date());
+      await queueAudit(transaction, {
+        actor: userId,
+        clientId: user.organizationId,
+        action: 'user.change_password',
+        target: { type: 'user', id: userId },
+        changedFields: ['password'],
+      });
     });
   }
 }

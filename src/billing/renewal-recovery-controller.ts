@@ -13,6 +13,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { CommandBus } from '@nestjs/cqrs';
+import { Audited } from '../audit/audit-http';
 import type { Request } from 'express';
 import { EmailDto } from '../auth/auth-dto';
 import { requestIp } from '../auth/auth-rate-limit';
@@ -49,6 +50,7 @@ export class RenewalRecoveryController {
   }
 
   @Get(':id')
+  @Audited('billing.read_recovery', 'subscription', 'record')
   @Header('Cache-Control', 'no-store')
   status(@Param('id', ParseUUIDPipe) id: string, @Headers('authorization') authorization?: string) {
     return this.commands.execute(

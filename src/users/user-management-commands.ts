@@ -1,6 +1,8 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, eq, inArray, ne } from 'drizzle-orm';
+import { isDeepStrictEqual } from 'node:util';
+import { queueAudit } from '../audit/audit-record';
 import {
   emailInUse,
   invalidatePasswordResets,
@@ -93,6 +95,13 @@ export class InviteUserHandler implements ICommandHandler<InviteUserCommand> {
 
       await sendInvitation(transaction, this.keys, user, new Date());
       await queueUserMembership(transaction, user);
+      await queueAudit(transaction, {
+        actor: actorId,
+        clientId: user.organizationId,
+        action: 'user.invite',
+        target: { type: 'user', id: user.id },
+        changedFields: ['role', 'status'],
+      });
       return userRecord(user);
     });
   }
@@ -121,6 +130,9 @@ export class UpdateUserHandler implements ICommandHandler<UpdateUserCommand> {
       const { user } = await lockManagedUser(transaction, actorId, userId);
       const changes = { skills, unitIds, cityCodes, allSkills };
       if (Object.values(changes).every((value) => value === undefined)) return userRecord(user);
+      const changedFields = (Object.keys(changes) as (keyof typeof changes)[]).filter(
+        (field) => changes[field] !== undefined && !isDeepStrictEqual(changes[field], user[field]),
+      );
 
       const [updated] = await transaction
         .update(users)
@@ -131,6 +143,15 @@ export class UpdateUserHandler implements ICommandHandler<UpdateUserCommand> {
       await transaction.insert(identityEvents).values({
         event: { type: 'UserUpdated', data: userState(updated, active) },
       });
+      if (changedFields.length) {
+        await queueAudit(transaction, {
+          actor: actorId,
+          clientId: user.organizationId,
+          action: 'user.update',
+          target: { type: 'user', id: user.id },
+          changedFields,
+        });
+      }
       return userRecord(updated);
     });
   }
@@ -186,6 +207,20 @@ export class UpdateUserStatusHandler implements ICommandHandler<UpdateUserStatus
           data: userState(updated, active),
         },
       });
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          clientId: user.organizationId,
+          action: 'user.change_status',
+          target: { type: 'user', id: user.id },
+          changedFields:
+            user.manageMaintenance !== updated.manageMaintenance
+              ? ['status', 'manageMaintenance']
+              : ['status'],
+        },
+        now,
+      );
       return userRecord(updated);
     });
   }
@@ -226,6 +261,13 @@ export class SetManageMaintenanceHandler implements ICommandHandler<SetManageMai
         .where(eq(users.id, userId))
         .returning();
       await queueUserMembership(transaction, updated);
+      await queueAudit(transaction, {
+        actor: actorId,
+        clientId: user.organizationId,
+        action: 'user.manage_maintenance_permission',
+        target: { type: 'user', id: user.id },
+        changedFields: ['manageMaintenance'],
+      });
       return userRecord(updated);
     });
   }
@@ -264,6 +306,16 @@ export class ResendInvitationHandler implements ICommandHandler<ResendInvitation
       const now = new Date();
       await invalidateInvitations(transaction, user.id, now);
       await sendInvitation(transaction, this.keys, user, now);
+      await queueAudit(
+        transaction,
+        {
+          actor: actorId,
+          clientId: user.organizationId,
+          action: 'user.resend_invitation',
+          target: { type: 'user', id: user.id },
+        },
+        now,
+      );
     });
   }
 }

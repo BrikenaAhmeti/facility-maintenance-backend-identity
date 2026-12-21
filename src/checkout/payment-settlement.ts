@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { Command, CommandHandler, type CommandBus, type ICommandHandler } from '@nestjs/cqrs';
 import { and, eq } from 'drizzle-orm';
+import { queueAudit } from '../audit/audit-record';
 import { isOrganizationActive, type AccountTransaction } from '../auth/account-store';
 import { AuthKeys } from '../auth/auth-keys';
 import {
@@ -242,6 +243,16 @@ export class PaymentSettlement {
         .returning();
       await queueClientState(transaction, restored);
       await queueMemberAccess(transaction, restored, now);
+      await queueAudit(
+        transaction,
+        {
+          clientId: organizationId,
+          action: 'client.release_billing_hold',
+          target: { type: 'client', id: organizationId },
+          changedFields: ['billingSuspendedAt'],
+        },
+        now,
+      );
     }
     if (
       client &&
@@ -274,7 +285,13 @@ export class PaymentSettlement {
     }
     await queueClientSnapshots(transaction, organizationId, now);
 
-    return { request, invoice: { ...invoice, status: 'paid' as const }, receipt, term };
+    return {
+      request,
+      invoice: { ...invoice, status: 'paid' as const },
+      organizationId,
+      receipt,
+      term,
+    };
   }
 
   async fail(

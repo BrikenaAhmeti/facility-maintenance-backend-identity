@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Command, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { and, eq, gt, inArray } from 'drizzle-orm';
+import { providedFields, queueAudit } from '../audit/audit-record';
 import { Database } from '../database/database';
 import { customerSegments, planVersions } from '../database/plan-catalog-schema';
 import { requireUserAccess } from '../users/user-management-access';
@@ -116,30 +117,52 @@ export class ChangePlanHandler implements ICommandHandler<ChangePlanCommand> {
   execute({ actorId, change }: ChangePlanCommand) {
     return this.database.client.transaction(async (transaction) => {
       await requireUserAccess(transaction, actorId, planAdmins);
-      if (change.type === 'create') return this.create(transaction, change.input);
+      if (change.type === 'create') {
+        const draft = await this.create(transaction, change.input);
+        await queueAudit(transaction, {
+          actor: actorId,
+          action: 'plan.create',
+          target: { type: 'plan_version', id: draft.id },
+          changedFields: [...providedFields(change.input), 'status'],
+        });
+        return draft;
+      }
 
       const version = await lockVersion(transaction, change.id);
+      let plan: PlanRecord | undefined;
+      let changedFields = ['status'];
       switch (change.type) {
         case 'edit':
           requireDraft(version);
-          return this.edit(transaction, version.id, change.input);
+          plan = await this.edit(transaction, version.id, change.input);
+          changedFields = providedFields(change.input);
+          break;
         case 'publish':
-          return this.publish(transaction, version);
+          if (version.status === 'published') return readPlan(transaction, version.id);
+          plan = await this.publish(transaction, version);
+          break;
         case 'archive':
           if (version.status === 'draft')
             throw new ConflictException('Publish the draft before archiving it');
-          if (version.status === 'published') {
-            await transaction
-              .update(planVersions)
-              .set({ status: 'archived' })
-              .where(eq(planVersions.id, version.id));
-          }
-          return readPlan(transaction, version.id);
+          if (version.status === 'archived') return readPlan(transaction, version.id);
+          await transaction
+            .update(planVersions)
+            .set({ status: 'archived' })
+            .where(eq(planVersions.id, version.id));
+          plan = await readPlan(transaction, version.id);
+          break;
         case 'delete':
           requireDraft(version);
           await transaction.delete(planVersions).where(eq(planVersions.id, version.id));
-          return undefined;
+          changedFields = [];
       }
+      await queueAudit(transaction, {
+        actor: actorId,
+        action: `plan.${change.type}`,
+        target: { type: 'plan_version', id: version.id },
+        changedFields,
+      });
+      return plan;
     });
   }
 
@@ -197,7 +220,6 @@ export class ChangePlanHandler implements ICommandHandler<ChangePlanCommand> {
 
   private async publish(transaction: CatalogTransaction, version: PlanVersion) {
     const plan = await readPlan(transaction, version.id);
-    if (version.status === 'published') return plan;
     requireDraft(version);
     validatePublication(plan);
     const [newer] = await transaction

@@ -8,6 +8,7 @@
     "events:replay": "npm run build && node dist/events-replay.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
+    "docs:openapi": "node scripts/openapi.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "tsc --outDir dist/unit && node --test \"dist/unit/src/**/*.test.js\"",
@@ -36,6 +37,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@nestjs/swagger": "12.1.3",
     "@types/express": "5.0.6",
     "@types/node": "^26.6.11",
     "@types/pdfkit": "0.17.7",

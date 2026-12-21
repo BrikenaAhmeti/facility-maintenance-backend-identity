@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Query, QueryHandler, type IQueryHandler } from '@nestjs/cqrs';
 import { and, count, desc, eq } from 'drizzle-orm';
+import { queueAudit } from '../audit/audit-record';
 import type { AccountTransaction } from '../auth/account-store';
 import { latestPaymentAttempt, readInvoiceLines } from '../checkout/checkout-store';
 import { workOrderCharges } from '../database/billing-usage-schema';
@@ -146,6 +147,7 @@ export class GetInvoiceQuery extends Query<InvoiceDetails> {
   constructor(
     readonly actorId: string,
     readonly invoiceId: string,
+    readonly forReceipt = false,
   ) {
     super();
   }
@@ -155,11 +157,20 @@ export class GetInvoiceQuery extends Query<InvoiceDetails> {
 export class GetInvoiceHandler implements IQueryHandler<GetInvoiceQuery> {
   constructor(private readonly database: Database) {}
 
-  execute({ actorId, invoiceId }: GetInvoiceQuery) {
-    return this.database.client.transaction(
+  async execute({ actorId, invoiceId, forReceipt }: GetInvoiceQuery) {
+    const invoice = await this.database.client.transaction(
       (transaction) => readInvoiceDetails(transaction, actorId, invoiceId),
       snapshot,
     );
+    if (forReceipt) {
+      await queueAudit(this.database.client, {
+        actor: actorId,
+        clientId: invoice.organizationId,
+        action: 'billing.read_receipt',
+        target: { type: 'invoice', id: invoiceId },
+      });
+    }
+    return invoice;
   }
 }
 

@@ -8,6 +8,9 @@ import {
   type IQueryHandler,
 } from '@nestjs/cqrs';
 import { eq } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { providedFields, queueAudit } from '../audit/audit-record';
+import type { AccountTransaction } from '../auth/account-store';
 import { Database } from '../database/database';
 import { cities, customerSegments } from '../database/plan-catalog-schema';
 import { requireUserAccess } from '../users/user-management-access';
@@ -27,6 +30,24 @@ type CatalogChange =
   | { type: 'createSegment'; input: CreateSegmentDto }
   | { type: 'updateCity'; code: string; input: UpdateCatalogEntryDto }
   | { type: 'updateSegment'; code: string; input: UpdateSegmentDto };
+
+function recordCatalogChange(
+  transaction: AccountTransaction,
+  actor: string,
+  change: CatalogChange,
+  code: string,
+) {
+  const city = change.type === 'createCity' || change.type === 'updateCity';
+  const type = city ? 'city' : 'customer_segment';
+  const id = createHash('sha256').update(`${type}:${code}`).digest('hex');
+  const verb = change.type === 'createCity' || change.type === 'createSegment' ? 'create' : 'edit';
+  return queueAudit(transaction, {
+    actor,
+    action: `${city ? 'city' : 'segment'}.${verb}`,
+    target: { type, id },
+    changedFields: providedFields(change.input),
+  });
+}
 
 export class EditCatalogCommand extends Command<CatalogEntry> {
   constructor(
@@ -58,6 +79,7 @@ export class EditCatalogHandler implements ICommandHandler<EditCatalogCommand> {
                 .onConflictDoNothing()
                 .returning();
         if (!entry) throw new ConflictException('Catalog code is already in use');
+        await recordCatalogChange(transaction, actorId, change, entry.code);
         return entry;
       }
 
@@ -77,6 +99,7 @@ export class EditCatalogHandler implements ICommandHandler<EditCatalogCommand> {
               .where(eq(customerSegments.code, change.code))
               .returning();
       if (!entry) throw new NotFoundException('Catalog entry not found');
+      await recordCatalogChange(transaction, actorId, change, entry.code);
       return entry;
     });
   }

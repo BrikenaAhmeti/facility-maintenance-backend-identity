@@ -17,7 +17,7 @@ type ExceptionBody = {
   retryAfter?: unknown;
 };
 
-function getStatusCode(exception: unknown) {
+export function getStatusCode(exception: unknown) {
   if (exception instanceof HttpException) return exception.getStatus();
   if (exception instanceof Error && 'statusCode' in exception) {
     const { statusCode } = exception;
@@ -54,7 +54,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const correlationId = correlationContext.getStore() ?? requestCorrelationId(request);
 
     if (statusCode >= 500) {
-      correlationContext.run(correlationId, () => this.logger.error(exception));
+      const route = typeof request.route?.path === 'string' ? request.route.path : 'unmatched';
+      correlationContext.run(correlationId, () =>
+        this.logger.error('Request failed', { route, statusCode }),
+      );
     }
     if (
       statusCode === 429 &&

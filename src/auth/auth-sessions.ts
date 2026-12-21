@@ -1,6 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { and, eq, isNull } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { queueAudit } from '../audit/audit-record';
 import { Database } from '../database/database';
 import {
   organizations,
@@ -42,13 +43,21 @@ export class AuthSessions {
       const user = await lockUser(transaction, eq(users.id, userId));
       if (!user || user.passwordHash !== passwordHash) throw invalidCredentials();
 
-      return this.createTokens(
+      const sessionId = randomUUID();
+      const tokens = await this.createTokens(
         transaction,
         user,
         client,
-        randomUUID(),
+        sessionId,
         new Date(Date.now() + refreshLifetimeMs),
       );
+      await queueAudit(transaction, {
+        actor: user.id,
+        clientId: user.organizationId,
+        action: 'auth.login',
+        target: { type: 'session', id: sessionId },
+      });
+      return tokens;
     });
   }
 
@@ -75,30 +84,68 @@ export class AuthSessions {
       if (!token) return;
 
       const now = new Date();
+      if (token.expiresAt <= now) return;
       if (token.revokedAt) {
         await revokeRefreshTokens(transaction, user.id, now);
+        await queueAudit(
+          transaction,
+          {
+            actor: user.id,
+            clientId: user.organizationId,
+            action: 'auth.refresh_reuse',
+            target: { type: 'session', id: token.sessionId },
+            outcome: 'denied',
+            changedFields: ['revoked_at'],
+          },
+          now,
+        );
         return;
       }
-      if (token.expiresAt <= now) return;
 
       await transaction
         .update(refreshTokens)
         .set({ revokedAt: now })
         .where(eq(refreshTokens.id, token.id));
-      return this.createTokens(transaction, user, token.client, token.sessionId, token.expiresAt);
+      const tokens = await this.createTokens(
+        transaction,
+        user,
+        token.client,
+        token.sessionId,
+        token.expiresAt,
+      );
+      await queueAudit(
+        transaction,
+        {
+          actor: user.id,
+          clientId: user.organizationId,
+          action: 'auth.refresh',
+          target: { type: 'session', id: token.sessionId },
+        },
+        now,
+      );
+      return tokens;
     });
   }
 
   async revoke(credentials: SessionCredentials) {
     const presented = await this.findToken(credentials);
-    if (!presented) return;
+    if (!presented) {
+      await queueAudit(this.database.client, {
+        action: 'auth.logout',
+        target: { type: 'session' },
+        outcome: 'requested',
+      });
+      return;
+    }
 
     await this.database.client.transaction(async (transaction) => {
-      if (!(await lockUser(transaction, eq(users.id, presented.userId)))) return;
+      const user = await lockUser(transaction, eq(users.id, presented.userId));
+      if (!user) return;
 
+      const now = new Date();
       await transaction
         .update(refreshTokens)
-        .set({ revokedAt: new Date() })
+        .set({ revokedAt: now })
         .where(
           and(
             eq(refreshTokens.userId, presented.userId),
@@ -106,6 +153,17 @@ export class AuthSessions {
             isNull(refreshTokens.revokedAt),
           ),
         );
+      await queueAudit(
+        transaction,
+        {
+          actor: user.id,
+          clientId: user.organizationId,
+          action: 'auth.logout',
+          target: { type: 'session', id: presented.sessionId },
+          changedFields: ['revoked_at'],
+        },
+        now,
+      );
     });
   }
 

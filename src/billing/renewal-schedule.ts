@@ -5,6 +5,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { and, desc, eq, inArray, isNull, lte, notExists, or, sql } from 'drizzle-orm';
+import { queueAudit } from '../audit/audit-record';
 import type { AccountTransaction } from '../auth/account-store';
 import { queueClientSnapshots, queueMemberAccess } from '../clients/client-snapshots';
 import { queueClientState } from '../clients/client-store';
@@ -188,5 +189,15 @@ export class RenewalSchedule implements OnApplicationBootstrap, OnModuleDestroy 
     await queueClientState(transaction, client);
     await queueMemberAccess(transaction, client, now);
     await queueClientSnapshots(transaction, organizationId, now);
+    await queueAudit(
+      transaction,
+      {
+        clientId: organizationId,
+        action: 'client.billing_hold',
+        target: { type: 'client', id: organizationId },
+        changedFields: ['billingSuspendedAt'],
+      },
+      now,
+    );
   }
 }

@@ -15,12 +15,37 @@ function readUrl(name: string, protocols: readonly string[]) {
   return url;
 }
 
-function readCorsOrigin() {
-  const url = readUrl('CORS_ORIGIN', ['http:', 'https:']);
-  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('CORS_ORIGIN must be an HTTP origin');
+function readCorsOrigins() {
+  return [
+    ...new Set(
+      requiredEnv('CORS_ORIGIN')
+        .split(',')
+        .map((value) => {
+          const url = URL.parse(value.trim());
+          if (
+            !url?.hostname ||
+            !['http:', 'https:'].includes(url.protocol) ||
+            url.username ||
+            url.password ||
+            url.pathname !== '/' ||
+            url.search ||
+            url.hash
+          ) {
+            throw new Error('CORS_ORIGIN must contain comma-separated HTTP origins');
+          }
+          return url.origin;
+        }),
+    ),
+  ];
+}
+
+function readApiLimit() {
+  const value = process.env.API_RATE_LIMIT_PER_MINUTE?.trim() || '120';
+  const limit = Number(value);
+  if (!/^\d+$/.test(value) || limit < 1 || limit > 10_000) {
+    throw new Error('API_RATE_LIMIT_PER_MINUTE must be an integer between 1 and 10000');
   }
-  return url.origin;
+  return limit;
 }
 
 function readJwtPublicKey() {
@@ -51,7 +76,12 @@ function readRabbitMqUrl() {
 @Injectable()
 export class SharedConfig {
   readonly jwtPublicKey = readJwtPublicKey();
-  readonly corsOrigin = readCorsOrigin();
+  readonly corsOrigins = readCorsOrigins();
+  readonly apiRateLimit = readApiLimit();
   readonly redisUrl = readUrl('REDIS_URL', ['redis:', 'rediss:']).href;
   readonly rabbitMqUrl = readRabbitMqUrl();
+
+  allowsOrigin(origin: string | undefined) {
+    return origin !== undefined && this.corsOrigins.includes(origin);
+  }
 }
