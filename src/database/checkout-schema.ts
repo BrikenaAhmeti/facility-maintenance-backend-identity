@@ -6,6 +6,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -15,9 +16,14 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { organizations, registrationRequests, users } from './identity-schema';
+import {
+  organizations,
+  registrationRequests,
+  users,
+  type RegistrationSite,
+} from './identity-schema';
 import { planVersions } from './plan-catalog-schema';
-import { quotes, type QuoteExtra } from './quote-schema';
+import { quotes, type QuoteExtra, type Quote } from './quote-schema';
 
 export const billingPeriod = pgEnum('billing_period', ['monthly', 'annual']);
 export const subscriptionStatus = pgEnum('subscription_status', ['pending', 'active', 'cancelled']);
@@ -30,6 +36,24 @@ export const paymentAttemptStatus = pgEnum('payment_attempt_status', [
 ]);
 export const paymentOutcome = pgEnum('payment_outcome', ['success', 'decline', 'cancel']);
 export const paymentMethod = pgEnum('payment_method', ['test', 'cash']);
+export const invoiceKind = pgEnum('invoice_kind', [
+  'initial',
+  'renewal',
+  'work_order',
+  'plan_change',
+]);
+export const subscriptionChangeTiming = pgEnum('subscription_change_timing', [
+  'payment',
+  'renewal',
+]);
+export const subscriptionChangeState = pgEnum('subscription_change_state', [
+  'quoted',
+  'awaiting_payment',
+  'scheduled',
+  'applied',
+  'blocked',
+  'superseded',
+]);
 
 export const registrationQuotes = pgTable(
   'registration_quotes',
@@ -98,6 +122,60 @@ export const subscriptions = pgTable(
   ],
 );
 
+export type SubscriptionSelection = {
+  sites: RegistrationSite[];
+  pricing: Pick<Quote, 'snapshot' | 'monthlyTotalCents' | 'annualTotalCents'>;
+};
+
+export type SubscriptionProration = {
+  termDays: number;
+  remainingDays: number;
+  termDifferenceCents: number;
+  prepaidDifferenceCents: number;
+  amountCents: number;
+};
+
+export const subscriptionChanges = pgTable(
+  'subscription_changes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    subscriptionId: uuid('subscription_id')
+      .notNull()
+      .references(() => subscriptions.id),
+    fromChangeId: uuid('from_change_id'),
+    planVersionId: uuid('plan_version_id')
+      .notNull()
+      .references(() => planVersions.id),
+    selection: jsonb('selection').$type<SubscriptionSelection>().notNull(),
+    timing: subscriptionChangeTiming('timing').notNull(),
+    state: subscriptionChangeState('state').default('quoted').notNull(),
+    termEndsAt: timestamp('term_ends_at', { withTimezone: true }).notNull(),
+    proration: jsonb('proration').$type<SubscriptionProration>(),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    blockedReason: text('blocked_reason'),
+  },
+  (table) => [
+    index('subscription_changes_history_idx').on(
+      table.subscriptionId,
+      table.state,
+      table.appliedAt,
+    ),
+    uniqueIndex('subscription_changes_one_pending')
+      .on(table.subscriptionId)
+      .where(sql`${table.state} in ('awaiting_payment', 'scheduled')`),
+    check('subscription_changes_expiry_check', sql`${table.expiresAt} > ${table.createdAt}`),
+    check(
+      'subscription_changes_proration_check',
+      sql`(${table.timing} = 'payment') = (${table.proration} is not null)`,
+    ),
+  ],
+);
+
 export const invoices = pgTable(
   'invoices',
   {
@@ -106,6 +184,8 @@ export const invoices = pgTable(
       .notNull()
       .references(() => subscriptions.id, { onDelete: 'restrict' }),
     sequence: integer('sequence').notNull(),
+    kind: invoiceKind('kind').default('initial').notNull(),
+    planChangeId: uuid('plan_change_id').references(() => subscriptionChanges.id),
     renewalOn: date('renewal_on'),
     periods: integer('periods').default(1).notNull(),
     status: invoiceStatus('status').default('pending').notNull(),
@@ -118,12 +198,32 @@ export const invoices = pgTable(
     unique('invoices_subscription_renewal_unique').on(table.subscriptionId, table.renewalOn),
     check('invoices_sequence_check', sql`${table.sequence} > 0`),
     check('invoices_periods_check', sql`${table.periods} between 1 and 12`),
-    check('invoices_renewal_check', sql`(${table.sequence} = 1) = (${table.renewalOn} is null)`),
+    check('invoices_initial_check', sql`(${table.sequence} = 1) = (${table.kind} = 'initial')`),
+    check(
+      'invoices_renewal_check',
+      sql`(${table.kind} = 'renewal') = (${table.renewalOn} is not null)`,
+    ),
+    check(
+      'invoices_plan_change_check',
+      sql`(${table.kind} <> 'plan_change' or ${table.planChangeId} is not null)
+      and (${table.planChangeId} is null or ${table.kind} in ('plan_change', 'renewal'))`,
+    ),
+    uniqueIndex('invoices_plan_change_unique')
+      .on(table.planChangeId)
+      .where(sql`${table.kind} = 'plan_change'`),
     check('invoices_total_check', sql`${table.totalCents} >= 0`),
   ],
 );
 
-type InvoiceLineCode = 'plan_base' | 'site_plan' | 'site_scope' | QuoteExtra['code'];
+type InvoiceLineCode =
+  | 'plan_base'
+  | 'site_plan'
+  | 'site_scope'
+  | QuoteExtra['code']
+  | 'work_order_parts'
+  | 'work_order_labor'
+  | 'work_order_visit'
+  | 'plan_proration';
 
 export const invoiceLines = pgTable(
   'invoice_lines',
@@ -310,6 +410,7 @@ export const clientAccessGrants = pgTable(
 );
 
 export type Subscription = typeof subscriptions.$inferSelect;
+export type SubscriptionChange = typeof subscriptionChanges.$inferSelect;
 export type Invoice = typeof invoices.$inferSelect;
 export type PaymentAttempt = typeof paymentAttempts.$inferSelect;
 export type CashPayment = typeof cashPayments.$inferSelect;

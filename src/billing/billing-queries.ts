@@ -3,6 +3,7 @@ import { Query, QueryHandler, type IQueryHandler } from '@nestjs/cqrs';
 import { and, count, desc, eq } from 'drizzle-orm';
 import type { AccountTransaction } from '../auth/account-store';
 import { latestPaymentAttempt, readInvoiceLines } from '../checkout/checkout-store';
+import { workOrderCharges } from '../database/billing-usage-schema';
 import {
   cashCorrections,
   cashPayments,
@@ -21,6 +22,7 @@ import { billingRoles, requireBillingScope } from './billing-access';
 import { paidThrough } from './billing-calendar';
 import type { InvoiceFiltersDto } from './billing-dto';
 import { billingSuspension, readTerm, subscriptionState } from './billing-store';
+import { readSubscriptionSelection } from './subscription-selection';
 
 const snapshot = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 const historyColumns = {
@@ -90,7 +92,15 @@ export class ListInvoicesHandler implements IQueryHandler<ListInvoicesQuery> {
 async function readInvoiceDetails(transaction: AccountTransaction, actorId: string, id: string) {
   const { actor } = await requireUserAccess(transaction, actorId, billingRoles, false);
   const [record] = await transaction
-    .select({ ...historyColumns, clientName: registrationRequests.organizationName })
+    .select({
+      ...historyColumns,
+      clientName: registrationRequests.organizationName,
+      workOrder: {
+        id: workOrderCharges.workOrderId,
+        estimateRevision: workOrderCharges.estimateRevision,
+        confirmedAt: workOrderCharges.confirmedAt,
+      },
+    })
     .from(invoices)
     .innerJoin(subscriptions, eq(subscriptions.id, invoices.subscriptionId))
     .innerJoin(
@@ -99,6 +109,7 @@ async function readInvoiceDetails(transaction: AccountTransaction, actorId: stri
     )
     .leftJoin(subscriptionTerms, eq(subscriptionTerms.invoiceId, invoices.id))
     .leftJoin(receipts, eq(receipts.invoiceId, invoices.id))
+    .leftJoin(workOrderCharges, eq(workOrderCharges.invoiceId, invoices.id))
     .where(eq(invoices.id, id));
   if (!record) throw new NotFoundException('Invoice not found');
   requireBillingScope(actor, record.organizationId);
@@ -152,7 +163,12 @@ export class GetInvoiceHandler implements IQueryHandler<GetInvoiceQuery> {
   }
 }
 
-export class GetSubscriptionQuery extends Query<ReturnType<typeof subscriptionState>> {
+type SubscriptionDetails = ReturnType<typeof subscriptionState> & {
+  planVersionId: string;
+  selection: NonNullable<Awaited<ReturnType<typeof readSubscriptionSelection>>> | null;
+};
+
+export class GetSubscriptionQuery extends Query<SubscriptionDetails> {
   constructor(
     readonly actorId: string,
     readonly subscriptionId: string,
@@ -176,7 +192,12 @@ export class GetSubscriptionHandler implements IQueryHandler<GetSubscriptionQuer
       requireBillingScope(actor, subscription.organizationId);
       const term = await readTerm(transaction, subscriptionId);
       const suspendedAt = await billingSuspension(transaction, subscription.organizationId);
-      return subscriptionState(subscription, term, suspendedAt);
+      const selection = await readSubscriptionSelection(transaction, subscription);
+      return {
+        ...subscriptionState(subscription, term, suspendedAt),
+        planVersionId: subscription.planVersionId,
+        selection: selection ?? null,
+      };
     }, snapshot);
   }
 }

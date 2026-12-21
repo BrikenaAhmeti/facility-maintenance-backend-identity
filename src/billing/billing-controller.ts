@@ -25,6 +25,12 @@ import {
 import { GetInvoiceQuery, GetSubscriptionQuery, ListInvoicesQuery } from './billing-queries';
 import { CorrectCashCommand, PreviewCashQuery, RecordCashCommand } from './cash-recording';
 import { receiptPdf } from './receipt-pdf';
+import {
+  AcceptSubscriptionChangeCommand,
+  QuoteSubscriptionChangeCommand,
+  ReadSubscriptionChangeQuery,
+} from './subscription-change-commands';
+import { QuoteSubscriptionChangeDto } from './subscription-change-dto';
 import { CancelSubscriptionCommand, PaySubscriptionCommand } from './subscription-commands';
 
 @Roles(...billingRoles)
@@ -39,6 +45,37 @@ export class SubscriptionController {
   @Header('Cache-Control', 'no-store')
   get(@CurrentUser() { sub }: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.queries.execute(new GetSubscriptionQuery(sub, id));
+  }
+
+  @Post(':id/changes/quote')
+  @Header('Cache-Control', 'no-store')
+  quoteChange(
+    @CurrentUser() { sub }: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: QuoteSubscriptionChangeDto,
+  ) {
+    return this.commands.execute(new QuoteSubscriptionChangeCommand(sub, id, input));
+  }
+
+  @Post(':id/changes/:changeId/accept')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  acceptChange(
+    @CurrentUser() { sub }: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('changeId', ParseUUIDPipe) changeId: string,
+  ) {
+    return this.commands.execute(new AcceptSubscriptionChangeCommand(sub, id, changeId));
+  }
+
+  @Get(':id/changes/:changeId')
+  @Header('Cache-Control', 'no-store')
+  change(
+    @CurrentUser() { sub }: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('changeId', ParseUUIDPipe) changeId: string,
+  ) {
+    return this.queries.execute(new ReadSubscriptionChangeQuery(sub, id, changeId));
   }
 
   @Post(':id/renew')

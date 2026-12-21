@@ -97,6 +97,19 @@ const scopesByType: Record<RegistrationRequest['organizationType'], Registration
   business: ['business'],
 };
 
+export function supportsSiteScopes(
+  organizationType: RegistrationRequest['organizationType'],
+  segmentCode: string,
+  sites: Pick<RegistrationSite, 'scope'>[],
+) {
+  const hasPrivateUnits = sites.some(({ scope }) => scope === 'building_with_units');
+  return (
+    sites.every(({ scope }) => scopesByType[organizationType].includes(scope)) &&
+    !(segmentCode === 'building_shared_only' && hasPrivateUnits) &&
+    !(segmentCode === 'building_with_units' && !hasPrivateUnits)
+  );
+}
+
 export async function supportsCheckout(
   transaction: AccountTransaction,
   request: RegistrationRequest,
@@ -107,14 +120,7 @@ export async function supportsCheckout(
   const { segmentCode, maintenanceMode, sites } = accepted.quote.snapshot;
   if (
     maintenanceMode !== request.maintenanceMode ||
-    sites.some(({ scope }) => !scopesByType[request.organizationType].includes(scope))
-  ) {
-    return false;
-  }
-  const hasPrivateUnits = sites.some(({ scope }) => scope === 'building_with_units');
-  if (
-    (segmentCode === 'building_shared_only' && hasPrivateUnits) ||
-    (segmentCode === 'building_with_units' && !hasPrivateUnits)
+    !supportsSiteScopes(request.organizationType, segmentCode, sites)
   ) {
     return false;
   }

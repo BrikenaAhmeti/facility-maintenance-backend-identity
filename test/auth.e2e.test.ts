@@ -885,17 +885,14 @@ test(
         assert.equal((await send('GET', clientPath, undefined, dispatcherToken)).status, 403);
         const name = input.name + ' Updated';
         assert.equal((await send('PATCH', clientPath, { name }, adminToken)).status, 200);
-        assert.equal(
-          (await send('PATCH', clientPath + '/mode', { maintenanceMode: 'self' }, adminToken))
-            .status,
-          200,
+        await checkError(
+          await send('PATCH', clientPath + '/mode', { maintenanceMode: 'self' }, adminToken),
+          409,
+          'SUBSCRIPTION_CHANGE_REQUIRED',
         );
-        const mode = await findEvent('ClientModeChanged', name);
-        assert.equal(mode.data.orgId, record.id);
-        assert.equal(mode.data.maintenanceMode, 'self');
         const found = await send('GET', clientPath, undefined, adminToken);
         assert.equal(found.status, 200);
-        assert.equal(((await found.json()) as Organization).name, name);
+        assert.partialDeepStrictEqual(await found.json(), { name, maintenanceMode: 'managed' });
 
         const invite = await findEvent('UserInvited', input.admin.email);
         assert.equal(

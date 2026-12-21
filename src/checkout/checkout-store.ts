@@ -21,7 +21,11 @@ type Line = Pick<
   'siteRef' | 'code' | 'quantity' | 'unitPriceCents'
 >;
 
-export function checkoutLines(quote: Quote, sites: RegistrationSite[], months: number) {
+export function checkoutLines(
+  quote: Pick<Quote, 'snapshot'>,
+  sites: RegistrationSite[],
+  months: number,
+) {
   const refs = new Map(sites.map((site) => [siteAddressKey(site), site.ref]));
   const lines: Line[] = [
     { code: 'plan_base', quantity: 1, unitPriceCents: quote.snapshot.basePriceCents },
@@ -44,10 +48,10 @@ export function checkoutLines(quote: Quote, sites: RegistrationSite[], months: n
 }
 
 export function checkoutInvoice(
-  { id, subscriptionId, status, currency, totalCents }: Invoice,
+  { id, subscriptionId, kind, status, currency, totalCents }: Invoice,
   billingPeriod: Subscription['billingPeriod'],
 ) {
-  return { id, subscriptionId, status, currency, totalCents, billingPeriod };
+  return { id, subscriptionId, kind, status, currency, totalCents, billingPeriod };
 }
 
 export async function findCheckoutInvoice(transaction: AccountTransaction, registrationId: string) {

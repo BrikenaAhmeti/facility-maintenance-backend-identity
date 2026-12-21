@@ -17,7 +17,7 @@ const dateLabel = new Intl.DateTimeFormat('en-GB', {
 
 export async function receiptPdf(invoice: InvoiceDetails) {
   const { receipt, cash, paidThrough } = invoice;
-  if (invoice.status !== 'paid' || !receipt || !paidThrough) {
+  if (invoice.status !== 'paid' || !receipt) {
     throw new NotFoundException('Receipt not found');
   }
   const document = new PDFDocument({
@@ -61,8 +61,9 @@ export async function receiptPdf(invoice: InvoiceDetails) {
       'Data e pagesës / Payment date',
       dateLabel.format(cash ? dateStart(cash.collectedOn) : receipt.issuedAt),
     ],
-    ['Paguar deri më / Paid through', dateLabel.format(dateStart(paidThrough))],
   ];
+  if (paidThrough)
+    rows.push(['Paguar deri më / Paid through', dateLabel.format(dateStart(paidThrough))]);
   if (cash) rows.push(['Referenca / Reference', cash.reference.replace(/\s+/g, ' ')]);
   for (const [label, value] of rows) {
     document.font('Helvetica-Bold').fontSize(10).text(label);

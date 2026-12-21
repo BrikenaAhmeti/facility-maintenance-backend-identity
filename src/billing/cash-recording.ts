@@ -31,6 +31,8 @@ import {
   lockBillingAccount,
   nextTerm,
   priceInvoice,
+  priceRenewal,
+  readTerm,
   saveInvoice,
   subscriptionNotPayable,
   type BillingAccount,
@@ -41,6 +43,7 @@ async function cashTerms(
   account: BillingAccount,
   periods: number,
   collectedOn: string,
+  recordBlocked = false,
 ) {
   const { subscription, request } = account;
   if (
@@ -66,11 +69,15 @@ async function cashTerms(
     dateStart(collectedOn),
     suspendedAt ? new Date() : undefined,
   );
-  const price = await priceInvoice(transaction, account, periods);
+  const previous = term.renewalOn && (await readTerm(transaction, subscription.id));
+  const { price, planChangeId } = previous
+    ? await priceRenewal(transaction, account, previous.endsAt, periods, new Date(), recordBlocked)
+    : { price: await priceInvoice(transaction, account, periods), planChangeId: undefined };
   const startsOn = calendarDate(term.startsAt);
   const renewalOn = term.renewalOn;
   return {
     price,
+    planChangeId,
     renewalOn,
     preview: {
       subscriptionId: subscription.id,
@@ -149,11 +156,12 @@ export class RecordCashHandler implements ICommandHandler<RecordCashCommand> {
         .where(sql`lower(${cashPayments.reference}) = lower(${input.reference})`);
       if (duplicate) throw referenceInUse();
 
-      const { preview, price, renewalOn } = await cashTerms(
+      const { preview, price, renewalOn, planChangeId } = await cashTerms(
         transaction,
         account,
         input.periods,
         input.collectedOn,
+        true,
       );
       if (input.startsOn !== preview.startsOn) {
         throw new ConflictException({
@@ -177,6 +185,7 @@ export class RecordCashHandler implements ICommandHandler<RecordCashCommand> {
         input.periods,
         price,
         existing,
+        { kind: renewalOn ? 'renewal' : 'initial', planChangeId },
       );
       const attempt = await preparePaymentAttempt(transaction, invoice.id, 'cash');
       const now = new Date();

@@ -11,6 +11,7 @@ import { AuthKeys } from './auth/auth-keys';
 import { AuthRateLimit, LoginIpGuard } from './auth/auth-rate-limit';
 import { AuthSessions } from './auth/auth-sessions';
 import { IdentityEvents } from './auth/identity-events';
+import { BillingConsumer } from './billing/billing-consumer';
 import { InvoiceController, SubscriptionController } from './billing/billing-controller';
 import {
   GetInvoiceHandler,
@@ -29,6 +30,11 @@ import {
   RequestRenewalRecoveryHandler,
 } from './billing/renewal-recovery';
 import { RenewalSchedule } from './billing/renewal-schedule';
+import {
+  AcceptSubscriptionChangeHandler,
+  QuoteSubscriptionChangeHandler,
+  ReadSubscriptionChangeHandler,
+} from './billing/subscription-change-commands';
 import { CancelSubscriptionHandler, PaySubscriptionHandler } from './billing/subscription-commands';
 import { StartCheckoutHandler } from './checkout/checkout-commands';
 import { CheckoutController } from './checkout/checkout-controller';
@@ -100,6 +106,7 @@ import { ListUsersHandler } from './users/user-management-queries';
     AuthRateLimit,
     LoginIpGuard,
     IdentityEvents,
+    BillingConsumer,
     LoginHandler,
     RefreshHandler,
     LogoutHandler,
@@ -138,6 +145,9 @@ import { ListUsersHandler } from './users/user-management-queries';
     SettlePaymentHandler,
     PaySubscriptionHandler,
     CancelSubscriptionHandler,
+    QuoteSubscriptionChangeHandler,
+    AcceptSubscriptionChangeHandler,
+    ReadSubscriptionChangeHandler,
     GetSubscriptionHandler,
     ListInvoicesHandler,
     GetInvoiceHandler,

@@ -123,7 +123,7 @@ export class RenewalSchedule implements OnApplicationBootstrap, OnModuleDestroy 
     if (!term || term.endsAt > now) return;
 
     const dueAt = term.endsAt;
-    const invoice = await openRenewalInvoice(transaction, account, calendarDate(dueAt));
+    const invoice = await openRenewalInvoice(transaction, account, calendarDate(dueAt), now);
     if (invoice.status !== 'pending') return;
     const notice = await renewalNotice(transaction, account, invoice, dueAt);
     const { warningAt, graceEndsAt } = renewalDeadlines(dueAt);

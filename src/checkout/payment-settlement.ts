@@ -8,9 +8,11 @@ import {
   lockBillingAccount,
   nextTerm,
   readTerm,
+  requireInvoicePlanChange,
   subscriptionNotPayable,
   type BillingAccount,
 } from '../billing/billing-store';
+import { applySubscriptionChange } from '../billing/subscription-change-policy';
 import { hasMissedReminder, markRenewalReminder, renewalNotice } from '../billing/renewal-notices';
 import { queueClientSnapshots, queueMemberAccess } from '../clients/client-snapshots';
 import { queueClientState } from '../clients/client-store';
@@ -27,7 +29,7 @@ import {
 import { Database } from '../database/database';
 import { identityEvents, organizations, registrationRequests } from '../database/identity-schema';
 import { createRegistrationClient } from '../registration/registration-approval';
-import { checkoutInvoice, checkoutStatus, initialInvoice } from './checkout-store';
+import { checkoutInvoice, checkoutStatus } from './checkout-store';
 import { TestPaymentAdapter, type PaymentOutcome } from './test-payment-adapter';
 
 type Settlement = {
@@ -83,6 +85,61 @@ function paymentReference(requestId: string, invoice: Invoice, attempt: Attempt)
 export class PaymentSettlement {
   constructor(private readonly keys: AuthKeys) {}
 
+  private async markPaid(
+    transaction: AccountTransaction,
+    invoice: Invoice,
+    attempt: Attempt,
+    now: Date,
+  ) {
+    await transaction
+      .update(paymentAttempts)
+      .set({ status: 'succeeded' })
+      .where(eq(paymentAttempts.id, attempt.id));
+    await transaction.update(invoices).set({ status: 'paid' }).where(eq(invoices.id, invoice.id));
+    const [receipt] = await transaction
+      .insert(receipts)
+      .values({ invoiceId: invoice.id, attemptNumber: attempt.attemptNumber, issuedAt: now })
+      .returning();
+    return receipt;
+  }
+
+  async payExtras(
+    transaction: AccountTransaction,
+    account: BillingAccount,
+    invoice: Invoice,
+    attempt: Attempt,
+    eventId: string,
+    now: Date,
+  ) {
+    const { subscription, request } = account;
+    if (
+      !canSettle(account, invoice) ||
+      attempt.status !== 'pending' ||
+      !subscription.organizationId
+    )
+      throw subscriptionNotPayable();
+    if (invoice.kind === 'plan_change') {
+      const change = await requireInvoicePlanChange(transaction, subscription, invoice, now);
+      if (!change) throw subscriptionNotPayable();
+      await applySubscriptionChange(transaction, subscription, change, now);
+      await queueClientSnapshots(transaction, subscription.organizationId, now);
+    }
+    const receipt = await this.markPaid(transaction, invoice, attempt, now);
+    await transaction.insert(identityEvents).values({
+      eventId,
+      occurredAt: now,
+      event: {
+        type: 'PaymentSucceeded',
+        data: {
+          ...paymentReference(request.id, invoice, attempt),
+          organizationId: subscription.organizationId,
+          receiptId: receipt.id,
+        },
+      },
+    });
+    return { request, invoice: { ...invoice, status: 'paid' as const } };
+  }
+
   async pay(
     transaction: AccountTransaction,
     account: BillingAccount,
@@ -92,11 +149,15 @@ export class PaymentSettlement {
     now: Date,
     firstStartsAt = now,
   ) {
-    if (!canSettle(account, invoice) || attempt.status !== 'pending') {
+    if (
+      !canSettle(account, invoice) ||
+      attempt.status !== 'pending' ||
+      (invoice.kind !== 'initial' && invoice.kind !== 'renewal')
+    ) {
       throw subscriptionNotPayable();
     }
     const { subscription } = account;
-    const renewing = invoice.sequence !== initialInvoice;
+    const renewing = invoice.kind === 'renewal';
     const [client] =
       renewing && subscription.organizationId
         ? await transaction
@@ -116,6 +177,9 @@ export class PaymentSettlement {
     if (renewing && (!client || !previousTerm || invoice.renewalOn !== term.renewalOn)) {
       throw subscriptionNotPayable();
     }
+    const change =
+      renewing && (await requireInvoicePlanChange(transaction, subscription, invoice, now));
+    if (change) await applySubscriptionChange(transaction, subscription, change, now);
 
     let { request } = account;
     let organizationId = subscription.organizationId;
@@ -139,20 +203,12 @@ export class PaymentSettlement {
     }
     if (!organizationId) throw subscriptionNotPayable();
 
-    await transaction
-      .update(paymentAttempts)
-      .set({ status: 'succeeded' })
-      .where(eq(paymentAttempts.id, attempt.id));
-    await transaction.update(invoices).set({ status: 'paid' }).where(eq(invoices.id, invoice.id));
     await transaction.insert(subscriptionTerms).values({
       invoiceId: invoice.id,
       startsAt: term.startsAt,
       endsAt: term.endsAt,
     });
-    const [receipt] = await transaction
-      .insert(receipts)
-      .values({ invoiceId: invoice.id, attemptNumber: attempt.attemptNumber, issuedAt: now })
-      .returning();
+    const receipt = await this.markPaid(transaction, invoice, attempt, now);
     const paid = {
       ...paymentReference(request.id, invoice, attempt),
       organizationId,
@@ -237,9 +293,7 @@ export class PaymentSettlement {
     const failure = { ...paymentReference(account.request.id, invoice, attempt), reason };
     const { subscription } = account;
     const previousTerm =
-      invoice.sequence !== initialInvoice
-        ? await readTerm(transaction, subscription.id)
-        : undefined;
+      invoice.kind === 'renewal' ? await readTerm(transaction, subscription.id) : undefined;
     await transaction.insert(identityEvents).values({
       eventId,
       occurredAt: now,
@@ -342,14 +396,11 @@ export class SettlePaymentHandler implements ICommandHandler<SettlePaymentComman
         return response('processed');
       }
 
-      const paid = await this.settlement.pay(
-        transaction,
-        account,
-        invoice,
-        attempt,
-        result.eventId,
-        now,
-      );
+      const payment = [transaction, account, invoice, attempt, result.eventId, now] as const;
+      const paid =
+        invoice.kind === 'work_order' || invoice.kind === 'plan_change'
+          ? await this.settlement.payExtras(...payment)
+          : await this.settlement.pay(...payment);
       return {
         status: 'processed',
         checkout: await checkoutStatus(

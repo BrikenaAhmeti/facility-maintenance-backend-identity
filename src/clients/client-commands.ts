@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -160,6 +161,15 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
         .where(eq(organizations.id, id))
         .for('update');
       if (!client) throw new NotFoundException('Client not found');
+      if (
+        changes.maintenanceMode !== undefined &&
+        changes.maintenanceMode !== client.maintenanceMode
+      ) {
+        throw new ConflictException({
+          code: 'SUBSCRIPTION_CHANGE_REQUIRED',
+          message: 'Change maintenance mode through the subscription renewal flow',
+        });
+      }
 
       const {
         name = client.name,
@@ -167,7 +177,6 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
         businessNumber = client.businessNumber,
         buildingName = client.buildingName,
         unitCount = client.unitCount,
-        maintenanceMode = client.maintenanceMode,
         status = client.status,
       } = changes;
       const fields = {
@@ -176,7 +185,6 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
         businessNumber,
         buildingName,
         unitCount,
-        maintenanceMode,
         status,
       };
       const changed = (Object.keys(fields) as (keyof typeof fields)[]).some(
@@ -189,7 +197,7 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
         buildingName !== client.buildingName ||
         unitCount !== client.unitCount
       ) {
-        validateClientDetails(fields);
+        validateClientDetails({ ...fields, maintenanceMode: client.maintenanceMode });
       }
 
       const [updated] = await transaction
@@ -197,11 +205,7 @@ export class UpdateClientHandler implements ICommandHandler<UpdateClientCommand>
         .set(fields)
         .where(eq(organizations.id, id))
         .returning();
-      await queueClientState(
-        transaction,
-        updated,
-        maintenanceMode !== client.maintenanceMode ? 'ClientModeChanged' : 'ClientUpdated',
-      );
+      await queueClientState(transaction, updated);
       if (status !== client.status) await queueMemberAccess(transaction, updated, new Date());
       await queueClientSnapshots(transaction, id);
       return clientRecord(updated);

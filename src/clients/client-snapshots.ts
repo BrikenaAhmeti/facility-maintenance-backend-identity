@@ -2,19 +2,18 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { userState, isOrganizationActive, type AccountTransaction } from '../auth/account-store';
 import { paidThrough, renewalDeadlines } from '../billing/billing-calendar';
 import { readTerm } from '../billing/billing-store';
+import { readSubscriptionSelection } from '../billing/subscription-selection';
 import { clientAccessGrants, subscriptions } from '../database/checkout-schema';
 import {
   clientAccessRevisions,
   identityEvents,
   organizations,
-  registrationRequests,
   users,
   type Organization,
   type User,
 } from '../database/identity-schema';
 import { cities } from '../database/plan-catalog-schema';
 import { readPlan } from '../plans/plan-store';
-import { readRegistrationQuote } from '../registration/registration-quote';
 import { siteAddressKey } from '../site-address';
 import { platformTeamMember, teamMember } from '../users/team-member';
 import type {
@@ -95,19 +94,11 @@ export async function readClientSnapshots(
     })),
   };
   const plan = subscription ? await readPlan(transaction, subscription.planVersionId) : null;
-  const accepted = subscription
-    ? await readRegistrationQuote(transaction, subscription.registrationRequestId)
-    : null;
-  const [registration] = subscription
-    ? await transaction
-        .select({ sites: registrationRequests.sites })
-        .from(registrationRequests)
-        .where(eq(registrationRequests.id, subscription.registrationRequestId))
-    : [];
+  const accepted = subscription ? await readSubscriptionSelection(transaction, subscription) : null;
   const quoteSites = new Map(
-    accepted?.quote.snapshot.sites.map((site) => [siteAddressKey(site), site]),
+    accepted?.pricing.snapshot.sites.map((site) => [siteAddressKey(site), site]),
   );
-  const sites = (registration?.sites ?? []).map((site) => {
+  const sites = (accepted?.sites ?? []).map((site) => {
     const quoteSite = quoteSites.get(siteAddressKey(site));
     return {
       ...site,
@@ -141,7 +132,7 @@ export async function readClientSnapshots(
     planVersionId: plan?.id ?? null,
     planCode: plan?.code ?? null,
     planVersion: plan?.version ?? null,
-    segmentCode: accepted?.quote.snapshot.segmentCode ?? null,
+    segmentCode: accepted?.pricing.snapshot.segmentCode ?? null,
     billingPeriod: subscription?.billingPeriod ?? null,
     sites,
     categories: plan?.categoryCoverage ?? [],

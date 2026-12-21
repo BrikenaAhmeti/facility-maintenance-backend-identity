@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Command, CommandBus, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import { checkoutInvoice, checkoutStatus, preparePaymentAttempt } from '../checkout/checkout-store';
 import { simulateInvoicePayment } from '../checkout/payment-settlement';
 import { TestPaymentAdapter, type PaymentOutcome } from '../checkout/test-payment-adapter';
@@ -8,6 +8,7 @@ import { queueClientSnapshots } from '../clients/client-snapshots';
 import {
   invoices,
   paymentAttempts,
+  subscriptionChanges,
   subscriptions,
   type Invoice,
 } from '../database/checkout-schema';
@@ -20,6 +21,7 @@ import {
   lockBillingAccount,
   openRenewalInvoice,
   readTerm,
+  requireInvoicePlanChange,
   subscriptionNotPayable,
   subscriptionState,
 } from './billing-store';
@@ -48,7 +50,7 @@ export class PaySubscriptionHandler implements ICommandHandler<PaySubscriptionCo
   async execute({ actorId, payment, testOutcome }: PaySubscriptionCommand) {
     if (testOutcome) this.adapter.requireAvailable();
     const pending = await this.database.client.transaction(async (transaction) => {
-      const { actor } = await requireUserAccess(transaction, actorId, billingRoles);
+      const { actor } = await requireUserAccess(transaction, actorId, billingRoles, false);
       const [existing] =
         'invoiceId' in payment
           ? await transaction.select().from(invoices).where(eq(invoices.id, payment.invoiceId))
@@ -72,10 +74,14 @@ export class PaySubscriptionHandler implements ICommandHandler<PaySubscriptionCo
           .select()
           .from(invoices)
           .where(eq(invoices.id, payment.invoiceId));
+        if (invoice?.kind === 'renewal' && invoice.status === 'pending' && invoice.renewalOn)
+          invoice = await openRenewalInvoice(transaction, account, invoice.renewalOn);
       }
       if (!invoice) throw new NotFoundException('Invoice not found');
       if (invoice.status !== 'paid') {
         if (!canSettle(account, invoice)) throw subscriptionNotPayable();
+        if (invoice.kind === 'plan_change')
+          await requireInvoicePlanChange(transaction, subscription, invoice, new Date());
         await preparePaymentAttempt(transaction, invoice.id, 'test');
       }
       const checkout = await checkoutStatus(
@@ -121,7 +127,13 @@ export class CancelSubscriptionHandler implements ICommandHandler<CancelSubscrip
       const pending = await transaction
         .update(invoices)
         .set({ status: 'void' })
-        .where(and(eq(invoices.subscriptionId, subscriptionId), eq(invoices.status, 'pending')))
+        .where(
+          and(
+            eq(invoices.subscriptionId, subscriptionId),
+            eq(invoices.status, 'pending'),
+            ne(invoices.kind, 'work_order'),
+          ),
+        )
         .returning({ id: invoices.id });
       if (pending.length) {
         await transaction
@@ -137,6 +149,15 @@ export class CancelSubscriptionHandler implements ICommandHandler<CancelSubscrip
             ),
           );
       }
+      await transaction
+        .update(subscriptionChanges)
+        .set({ state: 'superseded' })
+        .where(
+          and(
+            eq(subscriptionChanges.subscriptionId, subscriptionId),
+            inArray(subscriptionChanges.state, ['awaiting_payment', 'scheduled']),
+          ),
+        );
       await transaction
         .update(subscriptions)
         .set({ cancelAt: term.endsAt })
